@@ -1483,6 +1483,17 @@ function updateStatusbar() {
 }
 
 /* ---------------- 初始化 ---------------- */
+/* 原生窗口控制（pywebview 壳；浏览器模式下静默无操作） */
+function shellCall(m) {
+  try {
+    const api = window.pywebview && window.pywebview.api;
+    if (api && api[m]) { api[m](); return true; }
+  } catch (e) {}
+  if (m === "close_window")
+    toast("当前是浏览器模式：直接关闭标签页即可；用 MediaHub.exe 启动才是桌面窗口");
+  return false;
+}
+
 function initIcons() {
   $("#btn-back").innerHTML = I.chevL;
   $("#btn-fwd").innerHTML = I.chevR;
@@ -1500,6 +1511,14 @@ function initIcons() {
   $("#btn-chat").innerHTML = I.ai;
   $("#btn-chat").classList.add("active");
   updateChatIcons();
+  // 红绿灯 = 真实窗口控制（仅桌面壳内生效）
+  $(".tl.red").addEventListener("click", () => shellCall("close_window"));
+  $(".tl.yellow").addEventListener("click", () => shellCall("min_window"));
+  $(".tl.green").addEventListener("click", () => shellCall("toggle_max_window"));
+  $("#titlebar").addEventListener("dblclick", (e) => {
+    if (e.target.closest(".traffic,.tbtn,.seg,#searchwrap,#sortmenu,input,button")) return;
+    shellCall("toggle_max_window");
+  });
   $("#ql-prev").innerHTML = I.chevL;
   $("#ql-next").innerHTML = I.chevR;
 }

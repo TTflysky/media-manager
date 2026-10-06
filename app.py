@@ -1870,11 +1870,48 @@ def _already_running():
         return False
 
 
+class _ShellApi:
+    """暴露给页面 JS 的窗口控制接口（红绿灯/拖拽）。"""
+
+    def __init__(self):
+        self.win = None
+        self.maxed = False
+
+    def close_window(self):
+        if self.win:
+            self.win.destroy()
+
+    def min_window(self):
+        if self.win:
+            try:
+                self.win.minimize()
+            except Exception:
+                pass
+
+    def toggle_max_window(self):
+        if not self.win:
+            return
+        self.maxed = not self.maxed
+        try:
+            if self.maxed and hasattr(self.win, "maximize"):
+                self.win.maximize()
+            elif not self.maxed and hasattr(self.win, "restore"):
+                self.win.restore()
+            else:
+                self.win.toggle_fullscreen()
+        except Exception:
+            pass
+
+
 def _run_shell():
     """原生桌面窗口壳（Edge WebView2），关闭窗口即退出应用。"""
     import webview
-    webview.create_window(APP_NAME, "http://%s:%d" % (HOST, PORT),
-                          width=1560, height=980, min_size=(1080, 680))
+    api = _ShellApi()
+    win = webview.create_window(
+        APP_NAME, "http://%s:%d" % (HOST, PORT),
+        width=1560, height=980, min_size=(1080, 680),
+        frameless=True, easy_drag=False, js_api=api)
+    api.win = win
     webview.start()
 
 

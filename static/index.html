@@ -11,25 +11,25 @@
 <body>
 
 <div id="win">
-  <header id="titlebar">
-    <div class="traffic" aria-hidden="true">
+  <header id="titlebar" class="pywebview-drag-region">
+    <div class="traffic pywebview-no-drag" aria-hidden="true">
       <span class="tl red"></span><span class="tl yellow"></span><span class="tl green"></span>
     </div>
     <img id="appicon" src="/static/icon.png" alt="资料管家">
-    <button class="tbtn" id="btn-back" title="后退"></button>
-    <button class="tbtn" id="btn-fwd" title="前进"></button>
+    <button class="tbtn pywebview-no-drag" id="btn-back" title="后退"></button>
+    <button class="tbtn pywebview-no-drag" id="btn-fwd" title="前进"></button>
     <div id="crumb"></div>
     <div class="flex1"></div>
     <div id="scanpill" class="hidden"><span class="spin"></span><span id="scanpill-text">正在扫描…</span></div>
-    <div id="searchwrap"><span id="searchicon"></span><input id="search" type="text" placeholder="搜索" spellcheck="false" autocomplete="off"></div>
-    <div class="seg" id="layoutseg">
+    <div id="searchwrap" class="pywebview-no-drag"><span id="searchicon"></span><input id="search" type="text" placeholder="搜索" spellcheck="false" autocomplete="off"></div>
+    <div class="seg pywebview-no-drag" id="layoutseg">
       <button id="lay-grid" class="active" title="图标视图"></button>
       <button id="lay-list" title="列表视图"></button>
     </div>
-    <button class="tbtn" id="btn-sort" title="排序选项"></button>
-    <button class="tbtn" id="btn-refresh" title="刷新"></button>
-    <button class="tbtn" id="btn-chat" title="AI 助手对话栏"></button>
-    <div id="sortmenu" class="menu hidden"></div>
+    <button class="tbtn pywebview-no-drag" id="btn-sort" title="排序选项"></button>
+    <button class="tbtn pywebview-no-drag" id="btn-refresh" title="刷新"></button>
+    <button class="tbtn pywebview-no-drag" id="btn-chat" title="AI 助手对话栏"></button>
+    <div id="sortmenu" class="menu hidden pywebview-no-drag"></div>
   </header>
 
   <div id="progress"><div id="progress-bar"></div></div>
