@@ -1284,7 +1284,7 @@ function chatAppend(cls, text) {
 function updateChatMeta() {
   const chars = chat.msgs.reduce((a, m) => a + (m.content || "").length, 0);
   $("#chat-meta").textContent = chat.msgs.length
-    ? `上下文 ${chat.msgs.length} 条 ≈ ${Math.max(1, Math.round(chars / 4 / 100) / 10)}k tokens`
+    ? `${chat.msgs.length} 条 · ~${Math.max(1, Math.round(chars / 4 / 100) / 10)}k tok`
     : "";
 }
 

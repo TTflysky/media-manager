@@ -235,7 +235,9 @@ body {
 #viewhead {
   display: flex; align-items: center; gap: 8px;
   padding: 12px 20px 10px;
+  flex-wrap: wrap;
 }
+#viewhead .btn { white-space: nowrap; }
 #viewtitle { font-size: 21px; font-weight: 700; letter-spacing: .1px; }
 #viewsub { font-size: 12px; color: var(--text2); margin-top: 1px; }
 
@@ -540,8 +542,8 @@ body {
   padding: 6px 4px 8px; font-size: 13px; line-height: 1.5;
   font-family: inherit; color: var(--text); outline: none;
 }
-.chat-bar { display: flex; align-items: center; gap: 4px; }
-.chat-bar .left, .chat-bar .right { display: flex; align-items: center; gap: 2px; }
+.chat-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; row-gap: 5px; }
+.chat-bar .left, .chat-bar .right { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .chat-bar .right { margin-left: auto; }
 .cbtn {
   width: 26px; height: 26px; border-radius: 7px; border: none;
@@ -551,11 +553,12 @@ body {
 .cbtn:hover { background: rgba(0,0,0,.06); color: var(--text); }
 .chat-bar .ghost {
   border: none; background: transparent; outline: none; cursor: pointer;
-  font-size: 11.5px; color: var(--text2); padding: 4px 2px; max-width: 130px;
+  font-size: 11.5px; color: var(--text2); padding: 4px 2px;
+  max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chat-bar .ghost:hover { color: var(--text); }
 .chat-bar .ghost option { color: var(--text); background: #fff; }
-.chat-ctxchip { font-size: 11px; color: var(--text3); white-space: nowrap; }
+.chat-ctxchip { font-size: 11px; color: var(--text3); white-space: nowrap; max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
 .chat-send {
   width: 30px; height: 30px; border-radius: 50%; border: none;
   background: var(--accent); color: #fff; font-size: 15px; cursor: pointer;
