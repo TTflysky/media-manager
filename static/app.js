@@ -1732,6 +1732,8 @@ async function loadMore() {
 }
 
 async function main() {
+  // 桌面壳（Electron / pywebview）内：铺满窗口，去掉页面级壁纸外框
+  if (window.desktop || window.pywebview) document.body.classList.add("native");
   initIcons();
   bindGlobal();
   await refreshOverview();
