@@ -35,16 +35,26 @@ function startServer() {
   serverProc.on("exit", () => { serverProc = null; });
 }
 
-function waitServer(tries) {
+// 检查 8765 上的服务是否为"我们的后端"（而不是来历不明的占用）
+function probe() {
   return new Promise((resolve) => {
-    const tick = (n) => {
-      http.get(URL_ + "/api/status", (r) => resolve(true)).on("error", () => {
-        if (n <= 0) return resolve(false);
-        setTimeout(() => tick(n - 1), 400);
-      });
-    };
-    tick(tries);
+    const req = http.get(URL_ + "/api/status", (r) => {
+      let d = "";
+      r.on("data", (c) => (d += c));
+      r.on("end", () => resolve(r.statusCode === 200 && d.includes("scanning")));
+    });
+    req.on("error", () => resolve(false));
+    req.setTimeout(1200, () => { req.destroy(); resolve(false); });
   });
+}
+
+async function ensureServer() {
+  if (await probe()) return;            // 已有健康实例（例如用户单独开着后端）
+  startServer();
+  for (let i = 0; i < 75; i++) {
+    if (await probe()) return;
+    await new Promise((r) => setTimeout(r, 400));
+  }
 }
 
 function createWindow() {
@@ -54,6 +64,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 680,
     frame: false,                       // 无边框：mac 红绿灯就是唯一的窗口控制
+    roundedCorners: false,              // 关闭圆角（新版本 Electron 生效）
     backgroundColor: "#f5f5f7",
     icon: path.join(__dirname, "icon.ico"),
     webPreferences: {
@@ -64,7 +75,40 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.loadURL(URL_);
+  win.once("ready-to-show", () => {
+    hardenWindowChrome();
+    setTimeout(hardenWindowChrome, 1500);   // 窗口句柄就绪后再补一次
+  });
   win.on("closed", () => { win = null; });
+}
+
+// Win11 直接通过 DWM 关掉圆角与彩色描边：窗口边缘 = 纯白直角
+function hardenWindowChrome() {
+  if (process.platform !== "win32") return;
+  try {
+    const fs = require("fs");
+    const os = require("os");
+    const ps1 = path.join(os.tmpdir(), "mediahub-chrome.ps1");
+    fs.writeFileSync(ps1, [
+      "Add-Type -TypeDefinition @'",
+      "using System;",
+      "using System.Runtime.InteropServices;",
+      "public class MhDwm {",
+      "  [DllImport(\"dwmapi.dll\")]",
+      "  public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);",
+      "}",
+      "'@",
+      "$procs = Get-Process -Name '资料管家' -ErrorAction SilentlyContinue",
+      "foreach ($p in $procs) {",
+      "  if ($p.MainWindowHandle -eq 0) { continue }",
+      "  $corner = 1; $border = -2",          // 1=DONOTROUND, -2=DWMWA_COLOR_NONE
+      "  [MhDwm]::DwmSetWindowAttribute($p.MainWindowHandle, 33, [ref]$corner, 4) | Out-Null",
+      "  [MhDwm]::DwmSetWindowAttribute($p.MainWindowHandle, 34, [ref]$border, 4) | Out-Null",
+      "}",
+    ].join("\r\n"), "utf8");
+    spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1],
+      { windowsHide: true, stdio: "ignore" });
+  } catch (e) {}
 }
 
 ipcMain.on("win-control", (e, cmd) => {
@@ -75,8 +119,7 @@ ipcMain.on("win-control", (e, cmd) => {
 });
 
 app.whenReady().then(async () => {
-  startServer();
-  await waitServer(75);                 // 最多等 30 秒后端起来
+  await ensureServer();
   createWindow();
 });
 

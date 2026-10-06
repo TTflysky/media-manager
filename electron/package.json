@@ -23,7 +23,6 @@
         "to": "server"
       }
     ],
-    "afterPack": "afterpack.js",
     "win": {
       "icon": "icon.ico",
       "target": [
