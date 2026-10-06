@@ -65,6 +65,11 @@ body {
   border-bottom: 1px solid var(--line);
   position: relative;
   user-select: none;
+  -webkit-app-region: drag;              /* 桌面壳：顶栏即窗口拖拽区 */
+}
+#titlebar button, #titlebar .traffic, #titlebar #searchwrap, #titlebar .seg,
+#titlebar #sortmenu, #titlebar #scanpill {
+  -webkit-app-region: no-drag;           /* 交互元素不参与拖拽 */
 }
 #appicon {
   width: 21px; height: 21px; flex: none;

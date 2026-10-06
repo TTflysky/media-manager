@@ -1484,13 +1484,18 @@ function updateStatusbar() {
 
 /* ---------------- 初始化 ---------------- */
 /* 原生窗口控制（pywebview 壳；浏览器模式下静默无操作） */
+/* 原生窗口控制：Electron 桌面壳优先，pywebview 兼容，浏览器模式下静默提示 */
 function shellCall(m) {
+  if (window.desktop) {
+    window.desktop.win(m === "close_window" ? "close" : m === "min_window" ? "min" : "max");
+    return true;
+  }
   try {
     const api = window.pywebview && window.pywebview.api;
     if (api && api[m]) { api[m](); return true; }
   } catch (e) {}
   if (m === "close_window")
-    toast("当前是浏览器模式：直接关闭标签页即可；用 MediaHub.exe 启动才是桌面窗口");
+    toast("当前是浏览器模式：直接关闭标签页即可；桌面版请用安装的「资料管家」");
   return false;
 }
 

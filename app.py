@@ -1932,7 +1932,11 @@ if __name__ == "__main__":
     threading.Thread(target=scan_drives, args=(letters,), daemon=True).start()
 
     if os.environ.get("MEDIAHUB_SERVER_ONLY") == "1":
-        _serve()                                   # 纯服务（测试/调试）
+        if _already_running():
+            log("已有实例在运行，服务进程直接退出")
+        else:
+            _serve()                               # 纯服务（随桌面壳启动）
+        sys.exit(0)
     elif os.environ.get("MEDIAHUB_WEB") == "1":
         threading.Timer(1.2, open_browser).start()
         _serve()                                   # 浏览器模式

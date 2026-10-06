@@ -20,3 +20,9 @@ node_modules/
 .DS_Store
 Thumbs.db
 资料管家-MediaHub-win64/
+electron/node_modules/
+electron/release/
+electron/server-bin/
+bin/upx/
+bin/*.exe
+electron/release/
