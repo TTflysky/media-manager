@@ -1165,6 +1165,26 @@ function aiFormValues() {
   };
 }
 
+function renderAiModelMenu() {
+  const menu = $("#ai-model-menu");
+  const cur = $("#ai-model").value.trim();
+  menu.innerHTML = (state.aiModels || []).map((m) =>
+    `<div class="mi" data-m="${esc(m)}"><span class="ck">${cur === m ? "✓" : ""}</span>${esc(m)}</div>`).join("")
+    || '<div class="mi" style="color:var(--text3)">尚未获取列表，先点"一键获取模型列表"</div>';
+  menu.querySelectorAll(".mi[data-m]").forEach((el) =>
+    el.addEventListener("click", () => {
+      $("#ai-model").value = el.dataset.m;
+      menu.classList.add("hidden");
+    }));
+}
+
+function toggleAiMenu(show) {
+  const menu = $("#ai-model-menu");
+  if (show === undefined) show = menu.classList.contains("hidden");
+  if (show) renderAiModelMenu();
+  menu.classList.toggle("hidden", !show);
+}
+
 async function aiFetchModels() {
   const err = $("#ai-err");
   err.classList.add("hidden");
@@ -1173,10 +1193,11 @@ async function aiFetchModels() {
   btn.textContent = "获取中…";
   try {
     const r = await jpost("/api/ai/models", aiFormValues());
-    $("#ai-model-list").innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join("");
+    state.aiModels = r.models;
     if (!$("#ai-model").value.trim() && r.models.length)
       $("#ai-model").value = r.models[0];
     toast(`已获取 ${r.models.length} 个模型，连接正常`);
+    toggleAiMenu(true);            // 获取成功后直接展开列表供选择
   } catch (ex) {
     err.textContent = ex.message;
     err.classList.remove("hidden");
@@ -1219,6 +1240,122 @@ async function aiSuggest() {
   }
   btn.disabled = false;
   btn.innerHTML = I.ai + "AI 识别";
+}
+
+/* ---------------- AI 助手对话 ---------------- */
+const chat = { msgs: [], busy: false };
+
+function chatContext() {
+  const v = state.view;
+  const parts = [];
+  parts.push(v.mode === "folder" ? `文件夹 ${v.path}` : `${v.label}（分类视图）`);
+  if (state.sel.size) {
+    const names = selPaths().slice(0, 5).map((i) => i.name).join("、");
+    parts.push(`已选中 ${state.sel.size} 个文件（${names}${state.sel.size > 5 ? " 等" : ""}）`);
+  }
+  if (state.clip.action) parts.push(`剪贴板有 ${state.clip.count} 个待${state.clip.action === "copy" ? "复制" : "移动"}项`);
+  return parts.join("；");
+}
+
+function chatAppend(cls, text) {
+  const box = $("#chat-msgs");
+  const hint = box.querySelector(".chat-hint");
+  if (hint) hint.remove();
+  const el = document.createElement("div");
+  el.className = "bubble " + cls;
+  el.textContent = text;
+  box.appendChild(el);
+  box.scrollTop = box.scrollHeight;
+  return el;
+}
+
+function updateChatMeta() {
+  const chars = chat.msgs.reduce((a, m) => a + (m.content || "").length, 0);
+  $("#chat-meta").textContent = chat.msgs.length
+    ? `上下文 ${chat.msgs.length} 条 ≈ ${Math.max(1, Math.round(chars / 4 / 100) / 10)}k tokens`
+    : "";
+}
+
+function setChatBusy(b) {
+  $("#chat-send").disabled = b;
+}
+
+function refreshChatModelSelect() {
+  const sel = $("#chat-model");
+  const ai = (state.settings && state.settings.ai) || {};
+  const list = state.aiModels && state.aiModels.length ? state.aiModels
+    : (ai.model ? [ai.model] : []);
+  if (!list.length) {
+    sel.innerHTML = '<option value="">未配置模型</option>';
+    return;
+  }
+  sel.innerHTML = list.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+  sel.value = ai.model && list.includes(ai.model) ? ai.model : list[0];
+}
+
+function toggleChat(on) {
+  if (on === undefined) on = $("#aichat").classList.contains("hidden");
+  $("#aichat").classList.toggle("hidden", !on);
+  $("#btn-chat").classList.toggle("active", on);
+  if (on) refreshChatModelSelect();
+}
+
+async function chatSend() {
+  const ta = $("#chat-text");
+  const text = ta.value.trim();
+  if (!text || chat.busy) return;
+  if (!state.aiReady) return toast("先在 工具 → AI 模型 里配置模型");
+  ta.value = "";
+  ta.style.height = "auto";
+  chat.msgs.push({ role: "user", content: text });
+  chatAppend("user", text);
+  chat.busy = true;
+  setChatBusy(true);
+  const typing = chatAppend("typing", "正在思考…");
+  const toolsOn = $("#chat-perm").value === "rw";
+  try {
+    const r = await jpost("/api/ai/agent", {
+      messages: chat.msgs.slice(-16),
+      thinking: $("#chat-think").value,
+      allow_tools: toolsOn,
+      context: chatContext(),
+    });
+    typing.remove();
+    (r.steps || []).forEach((s) => {
+      const a = s.args || {};
+      chatAppend("tool", `🔧 ${s.tool}${a.q ? "：" + a.q : a.path ? "：" + a.path : ""} → ${(s.summary || "").split("\n")[0].slice(0, 80)}`);
+      // 同步主视图：AI 找到/定位的内容直接展示出来
+      try {
+        if (s.tool === "search_files" && a.q) {
+          $("#search").value = a.q;
+          state.q = a.q;
+          if (state.view.mode !== "all")
+            navigate({ mode: "all", label: `搜索 “${a.q}”` });
+          else load();
+        } else if (s.tool === "open_reveal" && a.path) {
+          const dir = require_dir(a.path);
+          navigate({ mode: "folder", path: dir, label: dir });
+        } else if (s.tool === "move_files" || s.tool === "delete_files") {
+          refreshAfterChange();
+        }
+      } catch (e) {}
+    });
+    chat.msgs.push({ role: "assistant", content: r.reply });
+    chatAppend("ai", r.reply);
+  } catch (ex) {
+    typing.remove();
+    chatAppend("ai err", "⚠️ " + ex.message);
+  }
+  chat.busy = false;
+  setChatBusy(false);
+  updateChatMeta();
+}
+
+function chatClear() {
+  chat.msgs = [];
+  const box = $("#chat-msgs");
+  box.innerHTML = '<div class="chat-hint">跟我说话就能找文件、做整理。试试：「找最大的 10 个视频」「最近 7 天的截图有哪些」「把 D 盘下载里的重复图删掉」<br>开启「允许电脑操作」后我可以直接执行搜索、定位、移动和删除。</div>';
+  updateChatMeta();
 }
 
 /* ---------------- 排序菜单 / 搜索 / 布局 ---------------- */
@@ -1315,6 +1452,8 @@ function initIcons() {
   $("#btn-rename").innerHTML = I.rename + "重命名";
   $("#btn-del").innerHTML = I.trash + "删除";
   $("#btn-import").innerHTML = I.imp + "导入";
+  $("#btn-chat").innerHTML = I.ai;
+  $("#btn-chat").classList.add("active");
   $("#ql-prev").innerHTML = I.chevL;
   $("#ql-next").innerHTML = I.chevR;
 }
@@ -1376,6 +1515,33 @@ function bindGlobal() {
   $("#im-ok").addEventListener("click", doImport);
   $("#im-cancel").addEventListener("click", cancelImport);
   $("#su-ok").addEventListener("click", saveSetup);
+  // AI 助手对话
+  $("#chat-send").addEventListener("click", chatSend);
+  $("#chat-text").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSend(); }
+  });
+  $("#chat-text").addEventListener("input", (e) => {
+    e.target.style.height = "auto";
+    e.target.style.height = Math.min(e.target.scrollHeight, 150) + "px";
+  });
+  $("#chat-clear").addEventListener("click", chatClear);
+  $("#chat-attach").addEventListener("click", () => $("#import-input").click());
+  $("#chat-perm").addEventListener("change", (e) => {
+    if (e.target.value === "rw" &&
+        !confirm("完全访问模式下，AI 可以直接执行：搜索、资源管理器定位、移动、删除（进回收站）。\n确定开启吗？")) {
+      e.target.value = "ro";
+    }
+  });
+  $("#chat-model").addEventListener("change", async (e) => {
+    const m = e.target.value;
+    if (!m) return;
+    await jpost("/api/settings", { ai: { model: m } });
+    await refreshOverview();
+    buildSidebar();
+    toast("已切换模型：" + m);
+  });
+  $("#btn-chat").addEventListener("click", () => toggleChat());
+  $("#chat-close").addEventListener("click", () => toggleChat(false));
   $("#im-ai").innerHTML = I.ai + "AI 识别";
   $("#im-ai").addEventListener("click", aiSuggest);
   // AI 模型配置弹窗
@@ -1383,6 +1549,13 @@ function bindGlobal() {
   $("#ai-fetch").addEventListener("click", aiFetchModels);
   $("#ai-save").addEventListener("click", aiSave);
   $("#ai-cancel").addEventListener("click", () => $("#ai-modal").classList.add("hidden"));
+  $("#ai-pick").addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleAiMenu();
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#ai-model-menu,#ai-pick")) $("#ai-model-menu").classList.add("hidden");
+  });
   // 从资源管理器拖文件进来
   document.addEventListener("dragover", (e) => {
     const types = [...((e.dataTransfer && e.dataTransfer.types) || [])];
@@ -1461,6 +1634,7 @@ async function main() {
   bindGlobal();
   await refreshOverview();
   buildSidebar();
+  refreshChatModelSelect();
   navigate({ mode: "home", label: "主页" });
   pollStatus();
   pollTimer = setInterval(pollStatus, 1600);

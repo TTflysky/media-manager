@@ -23,10 +23,26 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(n)
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            body = {}
+        msgs = body.get("messages", [])
+        last = msgs[-1]["content"] if msgs else ""
         if self.path.rstrip("/").endswith("chat/completions"):
-            self._send({"choices": [{"message": {"role": "assistant", "content":
-                '```json\n{"category": "产品图", "note": "AI 根据文件名判断：产品拍摄图"}\n```'}}]})
+            # agent 测试：含关键词且不是工具结果轮 → 返回工具调用指令
+            if "工具执行结果" not in last and any(k in last for k in ("统计", "最大", "最近", "找")):
+                if "统计" in last:
+                    tool, args = "file_stats", {}
+                elif "最大" in last:
+                    tool, args = "largest_files", {"limit": 5}
+                else:
+                    tool, args = "search_files", {"q": "png"}
+                self._send({"choices": [{"message": {"role": "assistant",
+                            "content": json.dumps({"tool": tool, "args": args}, ensure_ascii=False)}}]})
+            else:
+                self._send({"choices": [{"message": {"role": "assistant",
+                            "content": "根据查询结果，你的媒体库内容我已经整理好了（mock 演示回复）。"}}]})
         elif self.path.rstrip("/").endswith("/api/chat"):
             self._send({"message": {"role": "assistant", "content":
                 '{"category": "素材视频", "note": "Ollama 识别的素材"}'}})

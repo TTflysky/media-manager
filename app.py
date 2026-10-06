@@ -173,19 +173,44 @@ def _ai_cfg(overrides=None):
     return cfg
 
 
-def _ai_url(cfg, kind):
-    """kind: models | chat。openai/ollama 用内置路径，custom 用用户自填路径。"""
+def _ai_url_candidates(cfg, kind):
+    """生成候选请求地址（按序尝试）。智能处理 base_url 以 /v1、/api 结尾与路径重复拼接的问题。"""
     base = (cfg.get("base_url") or "").strip().rstrip("/")
     proto = cfg.get("protocol") or "openai"
+    default_path = {"openai": ("v1/models", "v1/chat/completions"),
+                    "ollama": ("api/tags", "api/chat")}.get(proto)
+    paths = []
     if proto == "custom":
-        path = (cfg.get("models_path" if kind == "models" else "chat_path") or "").strip()
-        if path:
-            return path if path.startswith("http") else base + "/" + path.lstrip("/")
-    if proto == "ollama":
-        return base + ("/api/tags" if kind == "models" else "/api/chat")
-    if base.endswith("/v1"):
-        return base + ("/models" if kind == "models" else "/chat/completions")
-    return base + ("/v1/models" if kind == "models" else "/v1/chat/completions")
+        p = (cfg.get("models_path" if kind == "models" else "chat_path") or "").strip()
+        if p.startswith("http"):
+            return [p]
+        p = p.lstrip("/")
+        if p:
+            paths.append(p)
+            first, _, rest = p.partition("/")
+            if rest and base.lower().endswith("/" + first.lower()):
+                paths.append(rest)            # base 已含该前缀（如 /v1），去重
+            if first.lower() == "v1":
+                paths.append(rest or "models")
+            else:
+                dp = default_path[0 if kind == "models" else 1]
+                paths.append(dp)
+                first2, _, rest2 = dp.partition("/")
+                if base.lower().endswith("/" + first2.lower()):
+                    paths.append(rest2)
+    else:
+        dp = default_path[0 if kind == "models" else 1]
+        first, _, rest = dp.partition("/")
+        if base.lower().endswith("/" + first.lower()):
+            paths.append(rest)
+        paths.append(dp)
+    out, seen = [], set()
+    for p in paths:
+        u = p if p.startswith("http") else base + "/" + p
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
 
 
 def _ai_headers(cfg, json_body=True):
@@ -197,56 +222,70 @@ def _ai_headers(cfg, json_body=True):
     return h
 
 
+def _ai_request(url, cfg, body=None, timeout=25):
+    req = urllib.request.Request(url, body, _ai_headers(cfg, json_body=body is not None),
+                                 method="POST" if body is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "ignore"))
+
+
 def _ai_chat(cfg, user_prompt, system_prompt=None, timeout=90):
-    url = _ai_url(cfg, "chat")
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": user_prompt})
     body = json.dumps({"model": cfg.get("model"), "messages": messages,
                        "temperature": 0.3, "stream": False}).encode()
-    req = urllib.request.Request(url, body, _ai_headers(cfg), method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8", "ignore"))
-    content = ""
-    try:
-        content = data["choices"][0]["message"]["content"]      # OpenAI 兼容
-    except Exception:
-        pass
-    if not content:
-        content = (data.get("message") or {}).get("content") or data.get("response") or ""
-    if not content:
-        raise ValueError("模型返回内容为空")
-    return content
+    last_err = None
+    for url in _ai_url_candidates(cfg, "chat"):
+        try:
+            data = _ai_request(url, cfg, body=body, timeout=timeout)
+            content = ""
+            try:
+                content = data["choices"][0]["message"]["content"]      # OpenAI 兼容
+            except Exception:
+                pass
+            if not content:
+                content = (data.get("message") or {}).get("content") or data.get("response") or ""
+            if content:
+                return content
+            last_err = ValueError("模型返回内容为空")
+        except Exception as ex:
+            last_err = ex
+    raise last_err or RuntimeError("无可用请求地址")
 
 
 @app.route("/api/ai/models", methods=["POST"])
 def api_ai_models():
-    """一键获取模型列表（服务端代理，避开浏览器跨域）。"""
+    """一键获取模型列表（服务端代理，避开浏览器跨域；自动尝试多种路径组合）。"""
     data = request.get_json(silent=True) or {}
     cfg = _ai_cfg({k: data.get(k) for k in
                    ("base_url", "api_key", "protocol", "models_path")})
     if not cfg.get("base_url"):
         return jsonify(ok=False, error="请先填写接口地址 (Base URL)"), 400
-    url = _ai_url(cfg, "models")
-    try:
-        req = urllib.request.Request(url, headers=_ai_headers(cfg, json_body=False))
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            payload = json.loads(resp.read().decode("utf-8", "ignore"))
-        ids = []
-        if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-            ids = [m.get("id") for m in payload["data"] if isinstance(m, dict) and m.get("id")]
-        elif isinstance(payload, dict) and isinstance(payload.get("models"), list):
-            ids = [m.get("name") or m.get("model") for m in payload["models"]
-                   if isinstance(m, dict) and (m.get("name") or m.get("model"))]
-        elif isinstance(payload, list):
-            ids = [m.get("id") if isinstance(m, dict) else str(m) for m in payload]
-        ids = sorted({str(i) for i in ids if i})
-        if not ids:
-            return jsonify(ok=False, error="接口返回了空模型列表"), 502
-        return jsonify(ok=True, models=ids, url=url)
-    except Exception as ex:
-        return jsonify(ok=False, error="获取失败: %s（请求地址: %s）" % (ex, url)), 502
+    tried, last_err = [], "未知错误"
+    for url in _ai_url_candidates(cfg, "models"):
+        tried.append(url)
+        try:
+            payload = _ai_request(url, cfg)
+            ids = []
+            if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                ids = [m.get("id") for m in payload["data"] if isinstance(m, dict) and m.get("id")]
+            elif isinstance(payload, dict) and isinstance(payload.get("models"), list):
+                ids = [m.get("name") or m.get("model") for m in payload["models"]
+                       if isinstance(m, dict) and (m.get("name") or m.get("model"))]
+            elif isinstance(payload, list):
+                ids = [m.get("id") if isinstance(m, dict) else str(m) for m in payload]
+            ids = sorted({str(i) for i in ids if i})
+            if ids:
+                return jsonify(ok=True, models=ids, url=url)
+            last_err = "接口返回了空模型列表"
+        except urllib.error.HTTPError as ex:
+            last_err = "HTTP %d" % ex.code
+        except Exception as ex:
+            last_err = str(ex)
+    return jsonify(ok=False,
+                   error="获取失败(%s)：依次尝试了 %s" % (last_err, " 、 ".join(tried))), 502
 
 
 @app.route("/api/ai/suggest", methods=["POST"])
@@ -1501,6 +1540,223 @@ def api_dups_delete():
     dup_state["groups"] = [g for g in dup_state["groups"] if len(g["items"]) > 1]
     save_index()
     return jsonify(ok=True, done=done, errors=errors)
+
+
+# ---------------------------------------------------------------- AI 助手（对话 + 电脑操作）
+
+AI_ASSISTANT_SYSTEM = (
+    "你是「资料管家」内置的媒体管理助手，运行在用户的本机图片/视频管理应用里，"
+    "帮用户查找、整理、回答关于本机媒体文件的问题。"
+    "\n\n可用电脑操作工具（需要执行操作时，只回复一行 JSON，不要附加其他文字）：\n"
+    '{"tool":"search_files","args":{"q":"关键词","type":"all/image/video","limit":20}}  按文件名搜索\n'
+    '{"tool":"file_stats","args":{}}  媒体库总体统计\n'
+    '{"tool":"recent_files","args":{"limit":10}}  最近添加\n'
+    '{"tool":"largest_files","args":{"limit":10}}  占用空间最大\n'
+    '{"tool":"open_reveal","args":{"path":"完整路径"}}  在资源管理器中定位文件\n'
+    '{"tool":"move_files","args":{"paths":["路径"],"target":"目标文件夹"}}  移动文件\n'
+    '{"tool":"delete_files","args":{"paths":["路径"]}}  移入回收站（每次最多20个）\n'
+    "\n规则：需要数据时先调用工具，拿到结果后用简洁中文回答；一次只调用一个工具；"
+    "工具结果里已有信息就直接总结，不要重复调用；不需要工具时正常对话。"
+    "路径必须使用工具结果中出现的完整路径，不要自己拼。"
+)
+
+
+def _tool_lines(items):
+    return "\n".join("- %s | %s | %s" % (i["name"], human_size_cn(i["size"]), i["path"])
+                     for i in items)
+
+
+def human_size_cn(n):
+    u = ["B", "KB", "MB", "GB", "TB"]
+    i = 0
+    while n >= 1024 and i < len(u) - 1:
+        n /= 1024
+        i += 1
+    return ("%.0f" % n if i == 0 or n >= 100 else "%.1f" % n) + " " + u[i]
+
+
+def _exec_tool(name, args):
+    """执行 AI 请求的电脑操作，返回文本结果。"""
+    args = args or {}
+    with LOCK:
+        snapshot = list(state["items"].values())
+    if name == "search_files":
+        q = str(args.get("q") or "").lower()
+        typ = args.get("type") or "all"
+        limit = min(int(args.get("limit") or 20), 50)
+        hits = [i for i in snapshot if q in i["name"].lower()
+                and (typ == "all" or i["type"] == typ)]
+        hits.sort(key=lambda x: -(x.get("ctime") or 0))
+        if not hits:
+            return "没有找到匹配的文件"
+        return "找到 %d 个（显示前 %d 个，格式：名称 | 大小 | 路径）：\n%s" % (
+            len(hits), min(limit, len(hits)), _tool_lines(hits[:limit]))
+    if name == "file_stats":
+        total = sum(i["size"] for i in snapshot)
+        img = sum(1 for i in snapshot if i["type"] == "image")
+        return "媒体库共 %d 个项目（图片 %d、视频 %d），总大小 %s" % (
+            len(snapshot), img, len(snapshot) - img, human_size_cn(total))
+    if name == "recent_files":
+        hits = sorted(snapshot, key=lambda x: -(x.get("ctime") or 0))[:min(int(args.get("limit") or 10), 30)]
+        return "最近添加：\n" + _tool_lines(hits)
+    if name == "largest_files":
+        hits = sorted(snapshot, key=lambda x: -x["size"])[:min(int(args.get("limit") or 10), 30)]
+        return "占用空间最大：\n" + _tool_lines(hits)
+    if name == "open_reveal":
+        p = args.get("path") or ""
+        if not os.path.isfile(p):
+            return "文件不存在: " + p
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+        return "已在资源管理器中定位: " + p
+    if name == "move_files":
+        paths = [p for p in (args.get("paths") or [])][:20]
+        target = args.get("target") or ""
+        if not paths:
+            return "没有给出要移动的文件"
+        if not target or not os.path.isdir(target):
+            return "目标文件夹不存在: " + target
+        done, errs = [], []
+        for p in paths:
+            if not os.path.isfile(p):
+                errs.append(p)
+                continue
+            dst = unique_path(os.path.join(target, os.path.basename(p)))
+            try:
+                shutil.move(p, dst)
+                with LOCK:
+                    state["items"].pop(item_id(p), None)
+                item = make_item(target, os.path.basename(dst), os.stat(dst))
+                if item:
+                    with LOCK:
+                        state["items"][item["id"]] = item
+                done.append(os.path.basename(dst))
+            except OSError as ex:
+                errs.append("%s(%s)" % (p, ex))
+        save_index()
+        return "已移动 %d 个到 %s%s" % (len(done), target,
+                                        ("；失败: " + "; ".join(errs)) if errs else "")
+    if name == "delete_files":
+        if not send2trash:
+            return "本机缺少 send2trash 库，无法删除"
+        paths = [p for p in (args.get("paths") or []) if os.path.isfile(p)][:20]
+        done = 0
+        for p in paths:
+            try:
+                send2trash(p)
+                with LOCK:
+                    state["items"].pop(item_id(p), None)
+                done += 1
+            except OSError:
+                pass
+        save_index()
+        return "已把 %d 个文件移入回收站" % done
+    return "未知工具: " + str(name)
+
+
+def _extract_action(content):
+    """从模型回复里提取第一个完整的 {"tool":...} JSON（括号平衡，容忍嵌套/字符串）。"""
+    i = content.find("{")
+    while i != -1:
+        depth = in_str = esc = 0
+        for j in range(i, len(content)):
+            c = content[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            elif c == '"':
+                in_str = True
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    frag = content[i:j + 1]
+                    try:
+                        obj = json.loads(frag)
+                    except Exception:
+                        break
+                    if isinstance(obj, dict) and "tool" in obj:
+                        return obj
+                    break
+        i = content.find("{", i + 1)
+    return None
+
+
+@app.route("/api/ai/agent", methods=["POST"])
+def api_ai_agent():
+    cfg = _ai_cfg()
+    if not (cfg.get("base_url") and cfg.get("model")):
+        return jsonify(ok=False, error="尚未配置模型，请先在侧栏「AI 模型」里完成配置"), 400
+    data = request.get_json(force=True) or {}
+    history = [m for m in (data.get("messages") or [])
+               if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+    if not history:
+        return jsonify(ok=False, error="消息为空"), 400
+    allow_tools = bool(data.get("allow_tools"))
+    system = AI_ASSISTANT_SYSTEM
+    if not allow_tools:
+        system += "\n\n当前用户处于「只读模式」，你不能调用工具；请只根据常识与用户描述回答，"
+        system += "如需数据请告诉用户把权限切到「完全访问」。"
+    think = str(data.get("thinking") or "off")
+    if think == "on":
+        system += "\n\n思考模式已开启：先在心里逐步推理，再输出最终答案；最终答案保持简洁。"
+    elif think == "deep":
+        system += ("\n\n深度思考模式已开启：请系统性推理——先拆解用户意图，规划需要哪些工具与顺序，"
+                   "逐项核对信息是否充分，再输出结构化、可执行的最终答案（适当分点）。")
+    ctx = str(data.get("context") or "").strip()
+    if ctx:
+        system += "\n\n用户当前正在浏览：" + ctx
+    msgs = [{"role": "system", "content": system}] + history[-24:]
+    steps, reply = [], ""
+    for _ in range(5):
+        try:
+            content = _ai_chat_messages(cfg, msgs)
+        except Exception as ex:
+            return jsonify(ok=False, error="模型调用失败: %s" % ex), 502
+        action = _extract_action(content)
+        if action and not allow_tools:
+            reply = ("AI 想执行电脑操作（%s），但「允许电脑操作」未开启。\n"
+                     "请在对话框顶部勾选该开关后重新发送。" % action.get("tool"))
+            break
+        if not action:
+            reply = content.strip()
+            break
+        result = _exec_tool(action.get("tool"), action.get("args"))
+        steps.append({"tool": action.get("tool"), "args": action.get("args"),
+                      "summary": result[:300]})
+        msgs.append({"role": "assistant", "content": json.dumps(action, ensure_ascii=False)})
+        msgs.append({"role": "user", "content": "工具执行结果：\n" + result +
+                     "\n\n请继续（如已有足够信息请直接回答用户）。"})
+    else:
+        reply = "（已达单次操作步数上限，请继续提问）"
+    return jsonify(ok=True, reply=reply or "（无回复）", steps=steps)
+
+
+def _ai_chat_messages(cfg, msgs):
+    url = _ai_url_candidates(cfg, "chat")[0]
+    body = json.dumps({"model": cfg.get("model"), "messages": msgs,
+                       "temperature": 0.3, "stream": False}).encode()
+    last_err = None
+    for url in _ai_url_candidates(cfg, "chat"):
+        try:
+            data = _ai_request(url, cfg, body=body, timeout=120)
+            content = ""
+            try:
+                content = data["choices"][0]["message"]["content"]
+            except Exception:
+                pass
+            if not content:
+                content = (data.get("message") or {}).get("content") or data.get("response") or ""
+            if content:
+                return content
+            last_err = ValueError("模型返回内容为空")
+        except Exception as ex:
+            last_err = ex
+    raise last_err or RuntimeError("无可用请求地址")
 
 
 # ---------------------------------------------------------------- 启动

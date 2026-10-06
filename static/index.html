@@ -28,6 +28,7 @@
     </div>
     <button class="tbtn" id="btn-sort" title="排序选项"></button>
     <button class="tbtn" id="btn-refresh" title="刷新"></button>
+    <button class="tbtn" id="btn-chat" title="AI 助手对话栏"></button>
     <div id="sortmenu" class="menu hidden"></div>
   </header>
 
@@ -59,6 +60,42 @@
         <div id="empty" class="hidden"></div>
         <div id="sentinel" class="hidden"><button class="btn" id="btn-more">加载更多</button></div>
       </div>
+    </div>
+
+    <aside id="aichat">
+      <div class="chat-head">
+        <b>✨ AI 助手</b>
+        <span class="flex1"></span>
+        <button class="cbtn" id="chat-clear" title="清空对话">🧹</button>
+        <button class="cbtn" id="chat-close" title="收起对话栏">✕</button>
+      </div>
+      <div class="chat-msgs" id="chat-msgs">
+        <div class="chat-hint">跟我说话就能找文件、做整理。试试：<br>「找最大的 10 个视频」「最近 7 天的截图有哪些」<br>「把 D 盘下载里的重复图删掉」<br><br>把权限切到「完全访问」后，我可以直接搜索、定位、移动和删除，<b>主界面会同步展示我找到的位置</b>。</div>
+      </div>
+      <div class="chat-compose">
+        <textarea id="chat-text" placeholder="问我任何媒体相关的事…（Enter 发送，Shift+Enter 换行）" spellcheck="false"></textarea>
+        <div class="chat-bar">
+          <div class="left">
+            <button class="cbtn" id="chat-attach" title="导入图片/视频">＋</button>
+            <select id="chat-perm" class="ghost" title="电脑操作权限">
+              <option value="ro">🔒 只读模式</option>
+              <option value="rw">🛡 完全访问</option>
+            </select>
+            <span class="chat-ctxchip" id="chat-meta"></span>
+          </div>
+          <div class="right">
+            <select id="chat-model" class="ghost" title="切换模型"></select>
+            <select id="chat-think" class="ghost" title="思考深度">
+              <option value="off">思考：关</option>
+              <option value="on">思考：开</option>
+              <option value="deep">思考：深</option>
+            </select>
+            <button class="chat-send" id="chat-send" title="发送 (Enter)">↑</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
     </div>
   </div>
 
@@ -155,8 +192,9 @@
       <input id="ai-chat-path" placeholder="/v1/chat/completions" spellcheck="false">
     </div>
     <div class="frow"><label>模型</label>
-      <input id="ai-model" list="ai-model-list" placeholder="填写模型名，或点下面按钮获取列表" spellcheck="false" autocomplete="off">
-      <datalist id="ai-model-list"></datalist>
+      <input id="ai-model" placeholder="填写模型名，或点"模型列表"选择" spellcheck="false" autocomplete="off">
+      <button class="btn small" id="ai-pick" type="button">模型列表 ▾</button>
+      <div id="ai-model-menu" class="menu hidden"></div>
     </div>
     <div class="dlg-err hidden" id="ai-err"></div>
     <div class="im-path" id="ai-hint"></div>
