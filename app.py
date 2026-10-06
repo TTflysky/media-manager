@@ -378,11 +378,23 @@ def bust_caches():
 
 # ---------------------------------------------------------------- 基础工具
 
+def _looks_like_mpeg_ts(path):
+    """真 MPEG-TS 流的每个 188 字节包都以 0x47 开头；TypeScript 源码不是。"""
+    try:
+        with open(path, "rb") as f:
+            return f.read(1) == b"\x47"
+    except OSError:
+        return False
+
+
 def make_item(dirpath, name, st):
     ext = os.path.splitext(name)[1].lower()
     if ext not in MEDIA_EXTS:
         return None
     path = os.path.join(dirpath, name)
+    # .ts 双义（MPEG-TS 视频 vs TypeScript 源码）：头部校验剔除假视频
+    if ext == ".ts" and not _looks_like_mpeg_ts(path):
+        return None
     iid = hashlib.md5(path.lower().encode("utf-8", "surrogatepass")).hexdigest()[:16]
     try:
         ctime = st.st_ctime  # Windows 上即创建时间
@@ -569,9 +581,15 @@ def load_index():
         with open(INDEX_FILE, encoding="utf-8") as f:
             data = json.load(f)
         with LOCK:
+            kept = 0
             for it in data:
+                # 清洗历史误判：.ts 源码不是视频
+                if it.get("ext") == "ts" and it.get("type") == "video" \
+                        and not _looks_like_mpeg_ts(it.get("path", "")):
+                    continue
                 state["items"][it["id"]] = it
-            return len(state["items"])
+                kept += 1
+            return kept
     except Exception:
         return 0
 
@@ -1552,15 +1570,23 @@ AI_ASSISTANT_SYSTEM = (
     "你是「资料管家」内置的媒体管理助手，运行在用户的本机图片/视频管理应用里，"
     "帮用户查找、整理、回答关于本机媒体文件的问题。"
     "\n\n可用电脑操作工具（需要执行操作时，只回复一行 JSON，不要附加其他文字）：\n"
-    '{"tool":"search_files","args":{"q":"关键词","type":"all/image/video","limit":20}}  按文件名搜索\n'
+    '{"tool":"search_files","args":{"q":"文件名关键词(可空)","type":"all/image/video","limit":20,'
+    '"since_days":1,"min_size_mb":50}}  搜索。since_days=只看最近N天创建的；min_size_mb=只看大于N MB的；'
+    "默认自动排除缓存/临时目录\n"
+    '{"tool":"list_dirs","args":{"path":"目录"}}  列出某目录下的子文件夹及各自的媒体数量，用于探索目录结构\n'
     '{"tool":"file_stats","args":{}}  媒体库总体统计\n'
     '{"tool":"recent_files","args":{"limit":10}}  最近添加\n'
     '{"tool":"largest_files","args":{"limit":10}}  占用空间最大\n'
     '{"tool":"open_reveal","args":{"path":"完整路径"}}  在资源管理器中定位文件\n'
     '{"tool":"move_files","args":{"paths":["路径"],"target":"目标文件夹"}}  移动文件\n'
     '{"tool":"delete_files","args":{"paths":["路径"]}}  移入回收站（每次最多20个）\n'
-    "\n规则：需要数据时先调用工具，拿到结果后用简洁中文回答；一次只调用一个工具；"
-    "工具结果里已有信息就直接总结，不要重复调用；不需要工具时正常对话。"
+    "\n搜索策略（重要）：\n"
+    "1. 用户提到时间（今天/最近/上周）→ 必须带 since_days（今天=1、最近7天=7）；\n"
+    "2. 用户提到素材/视频类型 → 设置 type；素材类文件通常很大 → 配合 min_size_mb（航拍/相机素材建议 50 以上）；\n"
+    "3. 不要凭空猜测文件名关键词去硬搜；先按时间/大小/类型缩小范围，结果为空就放宽条件；\n"
+    "4. 需要了解用户的目录结构时用 list_dirs 逐层探索（比如从盘根开始），找到与描述吻合的文件夹再深入；\n"
+    "5. 拿到结果后用简洁中文总结（数量、大小、位置），引用文件时给出完整路径。"
+    "\n规则：需要数据时先调用工具；一次只调用一个工具；不需要工具时正常对话。"
     "路径必须使用工具结果中出现的完整路径，不要自己拼。"
 )
 
@@ -1579,22 +1605,71 @@ def human_size_cn(n):
     return ("%.0f" % n if i == 0 or n >= 100 else "%.1f" % n) + " " + u[i]
 
 
+CACHE_HINTS = ("\\cache\\", "/cache/", "\\temp\\", "/temp/", "thumbnail",
+               "缩略图", "\\tmp\\", "/tmp/")
+
+
 def _exec_tool(name, args):
     """执行 AI 请求的电脑操作，返回文本结果。"""
     args = args or {}
     with LOCK:
         snapshot = list(state["items"].values())
     if name == "search_files":
-        q = str(args.get("q") or "").lower()
+        q = str(args.get("q") or "").strip().lower()
         typ = args.get("type") or "all"
         limit = min(int(args.get("limit") or 20), 50)
-        hits = [i for i in snapshot if q in i["name"].lower()
-                and (typ == "all" or i["type"] == typ)]
-        hits.sort(key=lambda x: -(x.get("ctime") or 0))
+        since_days = args.get("since_days")
+        min_mb = args.get("min_size_mb")
+        inc_cache = bool(args.get("include_cache"))
+        now = time.time()
+        try:
+            since_cut = now - float(since_days) * 86400 if since_days is not None else None
+        except (TypeError, ValueError):
+            since_cut = None
+        try:
+            min_bytes = float(min_mb) * (1 << 20) if min_mb is not None else None
+        except (TypeError, ValueError):
+            min_bytes = None
+        hits = []
+        for i in snapshot:
+            if typ != "all" and i["type"] != typ:
+                continue
+            if q and q not in i["name"].lower():
+                continue
+            if since_cut is not None and (i.get("ctime") or 0) < since_cut:
+                continue
+            if min_bytes is not None and i["size"] < min_bytes:
+                continue
+            if not inc_cache:
+                pl = i["path"].lower()
+                if any(k in pl for k in CACHE_HINTS):
+                    continue
+            hits.append(i)
         if not hits:
-            return "没有找到匹配的文件"
+            return "没有找到匹配的文件（可尝试放宽 since_days / min_size_mb / q 条件，或用 list_dirs 探索目录）"
+        if q:
+            hits.sort(key=lambda x: (x["name"].lower().find(q), -(x.get("ctime") or 0)))
+        else:
+            hits.sort(key=lambda x: -(x.get("ctime") or 0))
         return "找到 %d 个（显示前 %d 个，格式：名称 | 大小 | 路径）：\n%s" % (
             len(hits), min(limit, len(hits)), _tool_lines(hits[:limit]))
+    if name == "list_dirs":
+        p = args.get("path") or ""
+        if not p or not os.path.isdir(p):
+            return "目录不存在: " + str(p)
+        counts = {}
+        for i in snapshot:
+            d = os.path.dirname(i["path"]).lower()
+            counts[d] = counts.get(d, 0) + 1
+        try:
+            subdirs = [e for e in os.scandir(p)
+                       if e.is_dir(follow_symlinks=False) and not should_skip(e.name)]
+        except OSError as ex:
+            return "读取失败: %s" % ex
+        lines = ["- %s%s" % (e.name, ("（%d 个媒体）" % counts.get(e.path.lower(), 0))
+                             if counts.get(e.path.lower()) else "")
+                 for e in sorted(subdirs, key=lambda x: x.name.lower())[:60]]
+        return "目录 %s 下共 %d 个子文件夹：\n%s" % (p, len(subdirs), "\n".join(lines))
     if name == "file_stats":
         total = sum(i["size"] for i in snapshot)
         img = sum(1 for i in snapshot if i["type"] == "image")

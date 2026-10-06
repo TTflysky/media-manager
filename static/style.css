@@ -533,6 +533,11 @@ body {
   max-width: 96%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .bubble.typing { align-self: flex-start; color: var(--text3); background: #fff; border: 1px dashed var(--line); }
+.bubble .plink {
+  color: var(--accent); cursor: pointer; text-decoration: underline;
+  word-break: break-all;
+}
+.bubble .plink:hover { background: rgba(10, 132, 255, .1); }
 
 .chat-compose { padding: 8px 12px 10px; border-top: 1px solid var(--line); background: rgba(246, 246, 248, .95); flex: none; }
 .chat-compose textarea {

@@ -30,19 +30,24 @@ class H(BaseHTTPRequestHandler):
         msgs = body.get("messages", [])
         last = msgs[-1]["content"] if msgs else ""
         if self.path.rstrip("/").endswith("chat/completions"):
-            # agent 测试：含关键词且不是工具结果轮 → 返回工具调用指令
-            if "工具执行结果" not in last and any(k in last for k in ("统计", "最大", "最近", "找")):
-                if "统计" in last:
+            # agent 测试：按关键词返回不同的工具调用指令
+            if "工具执行结果" not in last:
+                if "航拍" in last:
+                    tool, args = "search_files", {"q": "", "type": "video",
+                                                  "since_days": 1, "min_size_mb": 50}
+                elif "统计" in last:
                     tool, args = "file_stats", {}
                 elif "最大" in last:
                     tool, args = "largest_files", {"limit": 5}
+                elif "目录" in last:
+                    tool, args = "list_dirs", {"path": "F:\\"}
                 else:
                     tool, args = "search_files", {"q": "png"}
                 self._send({"choices": [{"message": {"role": "assistant",
                             "content": json.dumps({"tool": tool, "args": args}, ensure_ascii=False)}}]})
             else:
                 self._send({"choices": [{"message": {"role": "assistant",
-                            "content": "根据查询结果，你的媒体库内容我已经整理好了（mock 演示回复）。"}}]})
+                            "content": "根据查询结果，相关素材我已经定位好了（mock 演示回复）。"}}]})
         elif self.path.rstrip("/").endswith("/api/chat"):
             self._send({"message": {"role": "assistant", "content":
                 '{"category": "素材视频", "note": "Ollama 识别的素材"}'}})

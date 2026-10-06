@@ -1275,7 +1275,14 @@ function chatAppend(cls, text) {
   if (hint) hint.remove();
   const el = document.createElement("div");
   el.className = "bubble " + cls;
-  el.textContent = text;
+  if (cls.indexOf("ai") === 0 && cls.indexOf("err") === -1) {
+    // AI 回复中的文件路径 → 可点击链接（点击后主界面跳到所在文件夹）
+    el.innerHTML = esc(text).replace(
+      /([A-Za-z]:\\[^\s"'<>，。；）】]+?)(?=[，。；）】\s]|$)/g,
+      (m) => `<span class="plink" data-path="${m}">${m}</span>`);
+  } else {
+    el.textContent = text;
+  }
   box.appendChild(el);
   box.scrollTop = box.scrollHeight;
   return el;
@@ -1556,6 +1563,15 @@ function bindGlobal() {
   });
   $("#btn-chat").addEventListener("click", () => toggleChat());
   $("#chat-close").addEventListener("click", () => toggleChat(false));
+  $("#chat-msgs").addEventListener("click", (e) => {
+    const pl = e.target.closest(".plink");
+    if (!pl) return;
+    const p = (pl.dataset.path || "").replace(/[\\\/]+$/, "");
+    if (!p) return;
+    const dir = require_dir(p);
+    navigate({ mode: "folder", path: dir, label: dir });
+    toast("已定位到 " + dir);
+  });
   $("#im-ai").innerHTML = I.ai + "AI 识别";
   $("#im-ai").addEventListener("click", aiSuggest);
   // AI 模型配置弹窗
