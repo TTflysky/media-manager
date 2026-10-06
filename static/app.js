@@ -30,6 +30,8 @@ const I = {
   check: sv('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 'stroke-width="2.4"'),
   eye: sv('<path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/>'),
   rename: sv('<path d="M4.5 19.5h4L20 8a2.12 2.12 0 0 0-3-3L5.5 16.5z"/><path d="m14 7 3 3"/>'),
+  shield: sv('<path d="M12 3l7 2.6v5.2c0 4.4-2.9 7.8-7 9.7-4.1-1.9-7-5.3-7-9.7V5.6L12 3z"/><path d="m9 11.5 2.2 2.2L15.5 9.4"/>'),
+  bulb: sv('<path d="M9.5 18h5"/><path d="M10.2 21h3.6"/><path d="M12 3a6 6 0 0 0-3.9 10.6c.7.6 1.1 1.5 1.2 2.4h5.4c.1-.9.5-1.8 1.2-2.4A6 6 0 0 0 12 3z"/>'),
   imp: sv('<path d="M12 3v10.5"/><path d="m8 9.5 4 4 4-4"/><path d="M4 16.5v2.2a1.8 1.8 0 0 0 1.8 1.8h12.4a1.8 1.8 0 0 0 1.8-1.8v-2.2"/>'),
   dup: sv('<rect x="7.5" y="7.5" width="13" height="13" rx="2.5"/><path d="M16.5 4.5h-11a2 2 0 0 0-2 2v11"/>'),
   tag: sv('<path d="M3.5 11.6 11.9 20l8.6-8.6V3.5H12z"/><circle cx="15.3" cy="8.7" r="1.5" fill="currentColor" stroke="none"/>'),
@@ -1255,7 +1257,38 @@ async function aiSuggest() {
 }
 
 /* ---------------- AI 助手对话 ---------------- */
-const chat = { msgs: [], busy: false };
+const chat = { msgs: [], busy: false, perm: "ro", think: "off" };
+
+function showChatMenu(btn, items, onPick) {
+  const menu = $("#chat-menu");
+  menu.innerHTML = items.map((it) =>
+    `<div class="mi" data-v="${esc(it.v)}"><span class="ck">${it.check ? "✓" : ""}</span>${esc(it.label)}</div>`).join("");
+  menu.classList.remove("hidden");
+  const r = btn.getBoundingClientRect();
+  const mh = menu.offsetHeight;
+  let top = r.top - mh - 8;                    // 底部栏：优先向上弹出
+  if (top < 8) top = r.bottom + 8;
+  menu.style.left = Math.min(r.left, window.innerWidth - menu.offsetWidth - 10) + "px";
+  menu.style.top = top + "px";
+  menu.querySelectorAll(".mi").forEach((el) =>
+    el.addEventListener("click", () => { menu.classList.add("hidden"); onPick(el.dataset.v); }));
+}
+
+function updateChatIcons() {
+  const permBtn = $("#chat-perm");
+  const rw = chat.perm === "rw";
+  permBtn.innerHTML = I.shield;
+  permBtn.classList.toggle("on", rw);
+  permBtn.title = "权限：" + (rw ? "完全访问（可移动/删除）" : "只读模式");
+  const thinkBtn = $("#chat-think");
+  const thinkName = { off: "关", on: "开", deep: "深" }[chat.think] || "关";
+  thinkBtn.innerHTML = I.bulb;
+  thinkBtn.classList.toggle("on", chat.think !== "off");
+  thinkBtn.title = "思考深度：" + thinkName;
+  const modelBtn = $("#chat-model-btn");
+  modelBtn.innerHTML = I.ai;
+  modelBtn.title = "模型：" + ((state.settings && state.settings.ai && state.settings.ai.model) || "未配置");
+}
 
 function chatContext() {
   const v = state.view;
@@ -1300,16 +1333,7 @@ function setChatBusy(b) {
 }
 
 function refreshChatModelSelect() {
-  const sel = $("#chat-model");
-  const ai = (state.settings && state.settings.ai) || {};
-  const list = state.aiModels && state.aiModels.length ? state.aiModels
-    : (ai.model ? [ai.model] : []);
-  if (!list.length) {
-    sel.innerHTML = '<option value="">未配置模型</option>';
-    return;
-  }
-  sel.innerHTML = list.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
-  sel.value = ai.model && list.includes(ai.model) ? ai.model : list[0];
+  updateChatIcons();      // 模型名体现在图标 tooltip 上，菜单数据在 state.aiModels
 }
 
 function toggleChat(on) {
@@ -1331,11 +1355,11 @@ async function chatSend() {
   chat.busy = true;
   setChatBusy(true);
   const typing = chatAppend("typing", "正在思考…");
-  const toolsOn = $("#chat-perm").value === "rw";
+  const toolsOn = chat.perm === "rw";
   try {
     const r = await jpost("/api/ai/agent", {
       messages: chat.msgs.slice(-16),
-      thinking: $("#chat-think").value,
+      thinking: chat.think,
       allow_tools: toolsOn,
       context: chatContext(),
     });
@@ -1475,6 +1499,7 @@ function initIcons() {
   $("#btn-import").innerHTML = I.imp + "导入";
   $("#btn-chat").innerHTML = I.ai;
   $("#btn-chat").classList.add("active");
+  updateChatIcons();
   $("#ql-prev").innerHTML = I.chevL;
   $("#ql-next").innerHTML = I.chevR;
 }
@@ -1508,6 +1533,7 @@ function bindGlobal() {
   });
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#sortmenu,#btn-sort")) $("#sortmenu").classList.add("hidden");
+    if (!e.target.closest("#chat-menu,#chat-perm,#chat-think,#chat-model-btn")) $("#chat-menu").classList.add("hidden");
   });
   $("#lay-grid").addEventListener("click", () => setLayout("grid"));
   $("#lay-list").addEventListener("click", () => setLayout("list"));
@@ -1547,19 +1573,41 @@ function bindGlobal() {
   });
   $("#chat-clear").addEventListener("click", chatClear);
   $("#chat-attach").addEventListener("click", () => $("#import-input").click());
-  $("#chat-perm").addEventListener("change", (e) => {
-    if (e.target.value === "rw" &&
-        !confirm("完全访问模式下，AI 可以直接执行：搜索、资源管理器定位、移动、删除（进回收站）。\n确定开启吗？")) {
-      e.target.value = "ro";
-    }
+  $("#chat-perm").addEventListener("click", (e) => {
+    e.stopPropagation();
+    showChatMenu(e.currentTarget, [
+      { v: "ro", label: "🔒 只读模式", check: chat.perm === "ro" },
+      { v: "rw", label: "🛡 完全访问（可移动/删除）", check: chat.perm === "rw" },
+    ], (v) => {
+      if (v === chat.perm) return;
+      if (v === "rw" && !confirm("完全访问模式下，AI 可以直接执行：搜索、资源管理器定位、移动、删除（进回收站）。\n确定开启吗？")) return;
+      chat.perm = v;
+      updateChatIcons();
+      toast(v === "rw" ? "已开启完全访问，AI 可执行电脑操作" : "已切回只读模式");
+    });
   });
-  $("#chat-model").addEventListener("change", async (e) => {
-    const m = e.target.value;
-    if (!m) return;
-    await jpost("/api/settings", { ai: { model: m } });
-    await refreshOverview();
-    buildSidebar();
-    toast("已切换模型：" + m);
+  $("#chat-think").addEventListener("click", (e) => {
+    e.stopPropagation();
+    showChatMenu(e.currentTarget, [
+      { v: "off", label: "思考：关", check: chat.think === "off" },
+      { v: "on", label: "思考：开（先推理再回答）", check: chat.think === "on" },
+      { v: "deep", label: "思考：深（拆解+规划+核对）", check: chat.think === "deep" },
+    ], (v) => { chat.think = v; updateChatIcons(); });
+  });
+  $("#chat-model-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const list = state.aiModels || [];
+    if (!list.length) return openAIModal();
+    const cur = (state.settings && state.settings.ai && state.settings.ai.model) || "";
+    showChatMenu(e.currentTarget, list.map((m) => ({ v: m, label: m, check: m === cur })),
+      async (m) => {
+        await jpost("/api/settings", { ai: { model: m } });
+        if (state.settings && state.settings.ai) state.settings.ai.model = m;
+        state.aiReady = true;
+        updateChatIcons();
+        buildSidebar();
+        toast("已切换模型：" + m);
+      });
   });
   $("#btn-chat").addEventListener("click", () => toggleChat());
   $("#chat-close").addEventListener("click", () => toggleChat(false));
@@ -1665,6 +1713,7 @@ async function main() {
   await refreshOverview();
   buildSidebar();
   refreshChatModelSelect();
+  updateChatIcons();
   navigate({ mode: "home", label: "主页" });
   pollStatus();
   pollTimer = setInterval(pollStatus, 1600);

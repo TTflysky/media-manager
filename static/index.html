@@ -77,19 +77,12 @@
         <div class="chat-bar">
           <div class="left">
             <button class="cbtn" id="chat-attach" title="导入图片/视频">＋</button>
-            <select id="chat-perm" class="ghost" title="电脑操作权限">
-              <option value="ro">🔒 只读模式</option>
-              <option value="rw">🛡 完全访问</option>
-            </select>
+            <button class="cbtn" id="chat-perm" title="权限"></button>
             <span class="chat-ctxchip" id="chat-meta"></span>
           </div>
           <div class="right">
-            <select id="chat-model" class="ghost" title="切换模型"></select>
-            <select id="chat-think" class="ghost" title="思考深度">
-              <option value="off">思考：关</option>
-              <option value="on">思考：开</option>
-              <option value="deep">思考：深</option>
-            </select>
+            <button class="cbtn" id="chat-model-btn" title="选择模型"></button>
+            <button class="cbtn" id="chat-think" title="思考深度"></button>
             <button class="chat-send" id="chat-send" title="发送 (Enter)">↑</button>
           </div>
         </div>
@@ -121,6 +114,7 @@
 </div>
 
 <div id="band" class="hidden"></div>
+<div id="chat-menu" class="menu hidden"></div>
 
 <div id="rename-modal" class="modal hidden">
   <div class="dialog">
