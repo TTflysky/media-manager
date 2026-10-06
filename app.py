@@ -1419,6 +1419,10 @@ def api_settings():
                       "chat_path", "models_path"):
                 if k in data["ai"]:
                     ai[k] = str(data["ai"][k] or "").strip()
+            if "available_models" in data["ai"]:   # 一键获取到的列表持久化
+                lst = data["ai"]["available_models"]
+                if isinstance(lst, list):
+                    ai["available_models"] = [str(x)[:120] for x in lst if x][:300]
         save_settings()
     return jsonify(ok=True, settings=_settings, library_root=library_root())
 

@@ -1172,9 +1172,17 @@ function renderAiModelMenu() {
     `<div class="mi" data-m="${esc(m)}"><span class="ck">${cur === m ? "✓" : ""}</span>${esc(m)}</div>`).join("")
     || '<div class="mi" style="color:var(--text3)">尚未获取列表，先点"一键获取模型列表"</div>';
   menu.querySelectorAll(".mi[data-m]").forEach((el) =>
-    el.addEventListener("click", () => {
-      $("#ai-model").value = el.dataset.m;
+    el.addEventListener("click", async () => {
+      const m = el.dataset.m;
+      $("#ai-model").value = m;
       menu.classList.add("hidden");
+      try {                       // 弹窗里选模型 = 即时生效，无需再点保存
+        await jpost("/api/settings", { ai: { model: m } });
+        if (state.settings && state.settings.ai) state.settings.ai.model = m;
+        state.aiReady = true;
+        refreshChatModelSelect();
+        toast("已切换模型：" + m);
+      } catch (e) {}
     }));
 }
 
@@ -1194,6 +1202,7 @@ async function aiFetchModels() {
   try {
     const r = await jpost("/api/ai/models", aiFormValues());
     state.aiModels = r.models;
+    jpost("/api/settings", { ai: { available_models: r.models } }).catch(() => {});
     if (!$("#ai-model").value.trim() && r.models.length)
       $("#ai-model").value = r.models[0];
     toast(`已获取 ${r.models.length} 个模型，连接正常`);
@@ -1212,7 +1221,10 @@ async function aiSave() {
   try {
     await jpost("/api/settings", { ai: aiFormValues() });
     $("#ai-modal").classList.add("hidden");
-    state.aiReady = !!(aiFormValues().base_url && aiFormValues().model);
+    const v = aiFormValues();
+    state.aiReady = !!(v.base_url && v.model);
+    if (state.settings && state.settings.ai) state.settings.ai = { ...(state.settings.ai || {}), ...v };
+    refreshChatModelSelect();      // 对话栏立即跟随新配置
     buildSidebar();
     toast("AI 模型配置已保存");
   } catch (ex) {
@@ -1421,6 +1433,8 @@ async function refreshOverview() {
     state.settings = st.settings;
     const ai = (st.settings && st.settings.ai) || {};
     state.aiReady = !!(ai.base_url && ai.model);
+    if (Array.isArray(ai.available_models) && ai.available_models.length)
+      state.aiModels = ai.available_models;      // 恢复持久化的模型列表
   } catch (e) {}
 }
 
