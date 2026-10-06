@@ -19,3 +19,4 @@ bin/*.exe
 node_modules/
 .DS_Store
 Thumbs.db
+资料管家-MediaHub-win64/

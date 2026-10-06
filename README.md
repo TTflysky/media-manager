@@ -40,9 +40,10 @@ macOS Finder 风格的本地图片 / 视频资料管理器。自动扫描所有�
 
 ## 下载使用（Windows）
 
-1. 下载发布附件 `资料管家-MediaHub-win64.zip`（或按下面"从源码打包"自建），解压到任意目录；
-2. 双击 `MediaHub.exe`，浏览器自动打开 <http://127.0.0.1:8765>；
-3. 首次启动选择主盘/次盘即可开始使用。
+1. 下载发布附件 `MediaHub-v1.2.0-win64.zip`（或按下面"从源码打包"自建），解压到任意目录；
+2. 双击 `MediaHub.exe` —— **独立桌面窗口**（Edge WebView2 渲染，不再依赖浏览器），
+   浏览器自动打开 <http://127.0.0.1:8765>（网页模式仍保留：`set MEDIAHUB_WEB=1`）；
+3. 首次启动选择主盘/次盘即可开始使用。关闭窗口即退出应用；重复双击会自动附加到已开窗口。
 
 > 视频缩略图依赖 ffmpeg：压缩包已内置；源码运行请将 `ffmpeg.exe`/`ffprobe.exe` 放入 `bin/`
 > （下载地址：<https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.0/ffmpeg-win32-x64>）。

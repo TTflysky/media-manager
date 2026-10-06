@@ -1856,6 +1856,28 @@ def open_browser():
         pass
 
 
+def _serve():
+    """启动 HTTP 服务（阻塞）。"""
+    app.run(host=HOST, port=PORT, threaded=True, debug=False)
+
+
+def _already_running():
+    """端口上已有资料管家在跑（避免双开冲突）。"""
+    try:
+        urllib.request.urlopen("http://%s:%d/api/status" % (HOST, PORT), timeout=1.5)
+        return True
+    except Exception:
+        return False
+
+
+def _run_shell():
+    """原生桌面窗口壳（Edge WebView2），关闭窗口即退出应用。"""
+    import webview
+    webview.create_window(APP_NAME, "http://%s:%d" % (HOST, PORT),
+                          width=1560, height=980, min_size=(1080, 680))
+    webview.start()
+
+
 if __name__ == "__main__":
     log("=" * 56)
     log("  %s   http://%s:%d" % (APP_NAME, HOST, PORT))
@@ -1871,6 +1893,25 @@ if __name__ == "__main__":
     log("目录监听: %s" % ("已开启（实时索引）" if watching else "未启用，可 pip install watchdog"))
     letters = [d["letter"] for d in list_drives()]
     threading.Thread(target=scan_drives, args=(letters,), daemon=True).start()
-    if os.environ.get("MEDIAHUB_NO_BROWSER") != "1":
+
+    if os.environ.get("MEDIAHUB_SERVER_ONLY") == "1":
+        _serve()                                   # 纯服务（测试/调试）
+    elif os.environ.get("MEDIAHUB_WEB") == "1":
         threading.Timer(1.2, open_browser).start()
-    app.run(host=HOST, port=PORT, threaded=True, debug=False)
+        _serve()                                   # 浏览器模式
+    else:
+        server = threading.Thread(target=_serve, daemon=True)
+        if _already_running():
+            log("检测到已有实例，直接附加上")
+        else:
+            server.start()
+            time.sleep(1.0)
+        if os.environ.get("MEDIAHUB_NO_BROWSER") != "1":
+            try:
+                _run_shell()                       # 原生窗口壳（默认）
+            except Exception as ex:
+                log("原生窗口启动失败(%s)，回退浏览器模式" % ex)
+                threading.Timer(0.3, open_browser).start()
+                _serve()
+        else:
+            server.join()
