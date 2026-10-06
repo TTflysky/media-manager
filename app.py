@@ -1,0 +1,1541 @@
+# -*- coding: utf-8 -*-
+"""资料管家 MediaHub (Demo)
+
+本地图片 / 视频资料管理器（macOS Finder 风格界面）：
+  - 启动后自动扫描所有磁盘分区，后台建立媒体索引（带缓存，二次启动秒开）
+  - 按类型 / 大小 / 日期 / 文件夹浏览，支持搜索、排序、多选
+  - Quick Look 大图预览（图片直接看，视频流媒体播放）
+  - 复制 / 剪切 / 粘贴 / 拖拽移动 / 回收站删除，跨盘可用
+  - 文件夹视图实时列出磁盘内容
+
+运行: python app.py   浏览器会自动打开 http://127.0.0.1:8765
+"""
+import atexit
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import string
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+
+from flask import Flask, abort, jsonify, request, send_file
+from PIL import Image, ImageOps
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
+try:
+    from send2trash import send2trash
+except ImportError:
+    send2trash = None
+try:
+    from watchdog.observers import Observer
+    from watchdog.events import FileSystemEventHandler
+except ImportError:
+    Observer = None
+    FileSystemEventHandler = None
+
+APP_NAME = "资料管家 MediaHub"
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("MEDIAHUB_PORT", "8765"))
+# PyInstaller 打包后：ROOT = exe 所在目录（可写，放 .cache/bin），BUNDLE_DIR = 资源目录（static）
+if getattr(sys, "frozen", False):
+    ROOT = os.path.dirname(sys.executable)
+    BUNDLE_DIR = getattr(sys, "_MEIPASS", ROOT)
+else:
+    ROOT = os.path.dirname(os.path.abspath(__file__))
+    BUNDLE_DIR = ROOT
+CACHE_DIR = os.path.join(ROOT, ".cache")
+THUMB_DIR = os.path.join(CACHE_DIR, "thumbs")
+INDEX_FILE = os.path.join(CACHE_DIR, "index.json")
+SETTINGS_FILE = os.path.join(CACHE_DIR, "settings.json")
+STAGING_DIR = os.path.join(CACHE_DIR, "import_staging")
+os.makedirs(THUMB_DIR, exist_ok=True)
+os.makedirs(STAGING_DIR, exist_ok=True)
+
+IMG_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".heif",
+            ".tif", ".tiff", ".jfif", ".ico", ".avif", ".dng"}
+VID_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v",
+            ".mpg", ".mpeg", ".3gp", ".ts", ".m2ts", ".mts", ".rmvb", ".rm", ".vob", ".f4v"}
+MEDIA_EXTS = IMG_EXTS | VID_EXTS
+SKIP_DIR_NAMES = {
+    "$recycle.bin", "system volume information", "windows", "program files",
+    "program files (x86)", "programdata", "recovery", "msocache", "perflogs",
+    "appdata", "$windows.~bt", "$windows.~ws", "config.msi", "esd",
+    "intel", "amd", "nvidia", "drivers", "wutemp",
+    # Windows 兼容 junction（会指向自身/父级形成无限循环）
+    "application data", "local settings", "documents and settings",
+    "my documents", "recent", "sendto", "start menu", "templates",
+    "netHood", "prinHood", "userdata",
+}
+SKIP_EXTRA = {"node_modules", "__pycache__", "site-packages", ".git", "venv", ".venv"}
+
+
+def _bin(name):
+    """允许把 ffmpeg/ffprobe 放到项目 bin/ 目录下来生成视频缩略图。"""
+    p = os.path.join(ROOT, "bin", name + ".exe")
+    return p if os.path.exists(p) else None
+
+
+FFMPEG = shutil.which("ffmpeg") or _bin("ffmpeg")
+FFPROBE = shutil.which("ffprobe") or _bin("ffprobe")
+
+app = Flask(__name__, static_folder=os.path.join(BUNDLE_DIR, "static"),
+            static_url_path="/static")
+
+# ---------------------------------------------------------------- 设置（导入资料库位置等）
+_settings = {
+    "library_drive": "", "backup_drive": "", "library_name": "资料库",
+    "organize_by_date": True, "initialized": False,
+    "ai": {"protocol": "openai", "base_url": "", "api_key": "", "model": "",
+           "chat_path": "/v1/chat/completions", "models_path": "/v1/models"},
+}
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            _settings.update(json.load(f))
+    except Exception:
+        pass
+    return _settings
+
+
+def save_settings():
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(_settings, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
+def drive_free(letter):
+    try:
+        return shutil.disk_usage(letter + ":\\").free
+    except OSError:
+        return -1
+
+
+def pick_import_drive(need_bytes=0):
+    """自动分配导入盘：主盘 → 次盘（空间不足时自动接手）→ 剩余空间最大的盘。"""
+    order = []
+    for key in ("library_drive", "backup_drive"):
+        L = (_settings.get(key) or "").strip().rstrip(":\\").upper()
+        if L and L not in order:
+            order.append(L)
+    safe = need_bytes * 1.5 + (1 << 30)      # 批次大小的 1.5 倍 + 至少留 1GB
+    for L in order:
+        if drive_free(L) > safe:
+            return L
+    drives = [d for d in list_drives() if drive_free(d["letter"]) > safe]
+    if drives:
+        return max(drives, key=lambda d: d["free"])["letter"]
+    all_drives = list_drives()
+    return all_drives[0]["letter"] if all_drives else "C"
+
+
+def library_root(drive="", need_bytes=0):
+    """导入资料库根目录。drive 为空 = 自动（主盘优先）；指定盘不可用时自动兜底。"""
+    name = _settings.get("library_name") or "资料库"
+    d = (drive or "").strip().rstrip(":\\").upper()
+    if not d or drive_free(d) < 0:
+        d = pick_import_drive(need_bytes)
+    return "%s:\\%s" % (d, name)
+
+
+# ---------------------------------------------------------------- AI 模型接入
+
+AI_SUGGEST_SYSTEM = (
+    "你是媒体资料管理助手。用户会给你一批刚导入的文件名清单，"
+    "请根据文件名推断这批内容属于什么分类。"
+    '只返回 JSON：{"category": "简短分类名(2-6个字，将作为文件夹名)", '
+    '"note": "一句话备注说明"}，不要输出其他任何文字。'
+    '分类名不能包含 \\/:*?"<>| 字符。'
+)
+
+
+def _ai_cfg(overrides=None):
+    cfg = dict(_settings.get("ai") or {})
+    for k, v in (overrides or {}).items():
+        if v:
+            cfg[k] = v
+    return cfg
+
+
+def _ai_url(cfg, kind):
+    """kind: models | chat。openai/ollama 用内置路径，custom 用用户自填路径。"""
+    base = (cfg.get("base_url") or "").strip().rstrip("/")
+    proto = cfg.get("protocol") or "openai"
+    if proto == "custom":
+        path = (cfg.get("models_path" if kind == "models" else "chat_path") or "").strip()
+        if path:
+            return path if path.startswith("http") else base + "/" + path.lstrip("/")
+    if proto == "ollama":
+        return base + ("/api/tags" if kind == "models" else "/api/chat")
+    if base.endswith("/v1"):
+        return base + ("/models" if kind == "models" else "/chat/completions")
+    return base + ("/v1/models" if kind == "models" else "/v1/chat/completions")
+
+
+def _ai_headers(cfg, json_body=True):
+    h = {}
+    if json_body:
+        h["Content-Type"] = "application/json"
+    if cfg.get("api_key"):
+        h["Authorization"] = "Bearer " + cfg["api_key"]
+    return h
+
+
+def _ai_chat(cfg, user_prompt, system_prompt=None, timeout=90):
+    url = _ai_url(cfg, "chat")
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": user_prompt})
+    body = json.dumps({"model": cfg.get("model"), "messages": messages,
+                       "temperature": 0.3, "stream": False}).encode()
+    req = urllib.request.Request(url, body, _ai_headers(cfg), method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", "ignore"))
+    content = ""
+    try:
+        content = data["choices"][0]["message"]["content"]      # OpenAI 兼容
+    except Exception:
+        pass
+    if not content:
+        content = (data.get("message") or {}).get("content") or data.get("response") or ""
+    if not content:
+        raise ValueError("模型返回内容为空")
+    return content
+
+
+@app.route("/api/ai/models", methods=["POST"])
+def api_ai_models():
+    """一键获取模型列表（服务端代理，避开浏览器跨域）。"""
+    data = request.get_json(silent=True) or {}
+    cfg = _ai_cfg({k: data.get(k) for k in
+                   ("base_url", "api_key", "protocol", "models_path")})
+    if not cfg.get("base_url"):
+        return jsonify(ok=False, error="请先填写接口地址 (Base URL)"), 400
+    url = _ai_url(cfg, "models")
+    try:
+        req = urllib.request.Request(url, headers=_ai_headers(cfg, json_body=False))
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "ignore"))
+        ids = []
+        if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+            ids = [m.get("id") for m in payload["data"] if isinstance(m, dict) and m.get("id")]
+        elif isinstance(payload, dict) and isinstance(payload.get("models"), list):
+            ids = [m.get("name") or m.get("model") for m in payload["models"]
+                   if isinstance(m, dict) and (m.get("name") or m.get("model"))]
+        elif isinstance(payload, list):
+            ids = [m.get("id") if isinstance(m, dict) else str(m) for m in payload]
+        ids = sorted({str(i) for i in ids if i})
+        if not ids:
+            return jsonify(ok=False, error="接口返回了空模型列表"), 502
+        return jsonify(ok=True, models=ids, url=url)
+    except Exception as ex:
+        return jsonify(ok=False, error="获取失败: %s（请求地址: %s）" % (ex, url)), 502
+
+
+@app.route("/api/ai/suggest", methods=["POST"])
+def api_ai_suggest():
+    """让模型根据文件名推断导入批次应该归到什么分类。"""
+    cfg = _ai_cfg()
+    if not (cfg.get("base_url") and cfg.get("model")):
+        return jsonify(ok=False, error="尚未配置模型，请先在侧栏“AI 模型”里完成配置"), 400
+    data = request.get_json(force=True) or {}
+    names = [str(n) for n in (data.get("names") or []) if n]
+    if not names:
+        return jsonify(ok=False, error="没有文件名"), 400
+    listing = "\n".join("- %s" % n for n in names[:60])
+    user = ("文件数量：%d 个\n总大小：%s\n文件名清单：\n%s\n\n请给出分类与备注。"
+            % (len(names), data.get("size", ""), listing))
+    try:
+        content = _ai_chat(cfg, user, AI_SUGGEST_SYSTEM)
+    except Exception as ex:
+        return jsonify(ok=False, error="模型调用失败: %s" % ex), 502
+    out = {}
+    m = re.search(r"\{.*\}", content, re.S)
+    if m:
+        try:
+            out = json.loads(m.group(0))
+        except Exception:
+            out = {}
+    category = safe_name(out.get("category") or "", "")
+    note = str(out.get("note") or "").strip()
+    if not category:
+        return jsonify(ok=False, error="模型未返回有效分类: " + content[:200]), 502
+    return jsonify(ok=True, category=category, note=note, raw=content[:300])
+
+
+BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def safe_name(name, default="未命名"):
+    name = BAD_NAME.sub("_", str(name or "").strip()).strip(". ")
+    return name[:120] or default
+
+
+# 导入归类的持久标注：目录 -> 标签/备注（索引重建后自动恢复）
+TAGS_FILE = os.path.join(CACHE_DIR, "tags.json")
+_dir_tags = {}
+
+
+def load_dir_tags():
+    global _dir_tags
+    try:
+        with open(TAGS_FILE, encoding="utf-8") as f:
+            _dir_tags = json.load(f)
+    except Exception:
+        _dir_tags = {}
+    return _dir_tags
+
+
+def save_dir_tags():
+    try:
+        with open(TAGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(_dir_tags, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
+def apply_dir_tag(item):
+    m = _dir_tags.get(os.path.dirname(item["path"]).lower())
+    if m:
+        item["tag"] = m["tag"]
+        item["note"] = m.get("note", "")
+    return item
+
+LOCK = threading.RLock()
+state = {
+    "items": {},      # id -> item dict
+    "scanning": False,
+    "progress": {"phase": "空闲", "current": "", "files": 0, "drives": []},
+}
+clipboard = {"action": None, "paths": []}
+thumb_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="thumb")
+thumb_futures = {}
+_sorted_cache = {"sig": None, "list": [], "ts": 0}
+_ov_cache = {"sig": None, "data": None, "ts": 0}
+
+
+def bust_caches():
+    """任何写操作（导入/移动/删除/重命名）后让查询缓存立即失效。"""
+    _sorted_cache["sig"] = None
+    _ov_cache["sig"] = None
+
+
+# ---------------------------------------------------------------- 基础工具
+
+def make_item(dirpath, name, st):
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in MEDIA_EXTS:
+        return None
+    path = os.path.join(dirpath, name)
+    iid = hashlib.md5(path.lower().encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    try:
+        ctime = st.st_ctime  # Windows 上即创建时间
+    except OSError:
+        ctime = st.st_mtime
+    item = {
+        "id": iid, "path": path, "name": name,
+        "ext": ext.lstrip("."),
+        "type": "image" if ext in IMG_EXTS else "video",
+        "size": st.st_size, "mtime": st.st_mtime, "ctime": ctime,
+        "drive": (path[:2].upper() if len(path) > 2 and path[1] == ":" else ""),
+    }
+    if _dir_tags:                       # 导入归类目录：恢复持久标注
+        m = _dir_tags.get(os.path.dirname(path).lower())
+        if m:
+            item["tag"] = m["tag"]
+            item["note"] = m.get("note", "")
+    return item
+
+
+def should_skip(name):
+    low = name.lower()
+    return (low in SKIP_DIR_NAMES or low in SKIP_EXTRA
+            or low.startswith(("$", ".")))
+
+
+def is_junction_entry(e):
+    try:
+        return e.is_junction()
+    except Exception:
+        return False
+
+
+def list_drives():
+    drives = []
+    parts = []
+    if psutil:
+        try:
+            parts = psutil.disk_partitions(all=False)
+        except Exception:
+            parts = []
+    if parts:
+        for p in parts:
+            if not p.fstype or len(p.mountpoint) > 3:
+                continue
+            try:
+                u = shutil.disk_usage(p.mountpoint)
+            except OSError:
+                continue
+            drives.append({"letter": p.mountpoint[0].upper(), "path": p.mountpoint,
+                           "total": u.total, "free": u.free})
+    else:
+        for L in string.ascii_uppercase[2:]:
+            mp = L + ":\\"
+            if not os.path.exists(mp):
+                continue
+            try:
+                u = shutil.disk_usage(mp)
+            except OSError:
+                continue
+            drives.append({"letter": L, "path": mp, "total": u.total, "free": u.free})
+    return drives
+
+
+def size_bucket(item):
+    s = item["size"]
+    if s < 1 << 20:
+        return "s0", "小于 1 MB"
+    if s < 10 << 20:
+        return "s1", "1 MB – 10 MB"
+    if s < 100 << 20:
+        return "s2", "10 MB – 100 MB"
+    if s < 1 << 30:
+        return "s3", "100 MB – 1 GB"
+    return "s4", "大于 1 GB"
+
+
+SIZE_ORDER = ["s0", "s1", "s2", "s3", "s4"]
+
+
+def date_bucket(ts):
+    try:
+        dt = datetime.fromtimestamp(ts)
+    except (OverflowError, OSError, ValueError):
+        return "dy0", "更早"
+    now = datetime.now()
+    d0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if dt >= d0:
+        return "d_today", "今天"
+    if dt >= d0 - timedelta(days=1):
+        return "d_yest", "昨天"
+    if dt >= d0 - timedelta(days=7):
+        return "d_week", "最近 7 天"
+    if dt >= d0 - timedelta(days=30):
+        return "d_month", "最近 30 天"
+    if dt.year == now.year:
+        return "dm%02d" % dt.month, "%d 月" % dt.month
+    return "dy%d" % dt.year, "%d 年" % dt.year
+
+
+def dbucket(item):
+    if "dkey" not in item:
+        k, l = date_bucket(item.get("ctime") or item.get("mtime") or 0)
+        item["dkey"], item["dlabel"] = k, l
+    return item["dkey"], item["dlabel"]
+
+
+def date_rank(key):
+    """日期分组排序用：数字越小越新。"""
+    now = datetime.now()
+    if key == "d_today":
+        return 0
+    if key == "d_yest":
+        return 1
+    if key == "d_week":
+        return 2
+    if key == "d_month":
+        return 3
+    if key.startswith("dm"):
+        try:
+            return 10 + (12 - int(key[2:]))
+        except ValueError:
+            return 900
+    if key.startswith("dy"):
+        try:
+            return 100 + (now.year - int(key[2:]))   # 年份越近越靠前
+        except ValueError:
+            return 999
+    return 999
+
+
+# ---------------------------------------------------------------- 扫描索引
+
+def walk_tree(top, counter):
+    root_low = ROOT.lower()
+    stack = [top]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        dirs = []
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if (not should_skip(e.name) and not is_junction_entry(e)
+                            and not e.path.lower().startswith(root_low)):
+                        dirs.append(e.path)   # 跳过应用自身目录（缓存/缩略图不是用户媒体）
+                    continue
+                if e.is_file(follow_symlinks=False):
+                    ext = os.path.splitext(e.name)[1].lower()
+                    if ext in MEDIA_EXTS:
+                        item = make_item(d, e.name, e.stat())
+                        if item:
+                            with LOCK:
+                                state["items"][item["id"]] = item
+                                counter[0] += 1
+                                state["progress"]["files"] = counter[0]
+                                state["progress"]["current"] = e.path
+            except OSError:
+                continue
+        stack.extend(reversed(dirs))
+
+
+def save_index():
+    with LOCK:
+        data = list(state["items"].values())
+    bust_caches()
+    tmp = INDEX_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, INDEX_FILE)
+    except OSError:
+        pass
+
+
+def load_index():
+    if not os.path.exists(INDEX_FILE):
+        return 0
+    try:
+        with open(INDEX_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        with LOCK:
+            for it in data:
+                state["items"][it["id"]] = it
+            return len(state["items"])
+    except Exception:
+        return 0
+
+
+def scan_drives(letters):
+    with LOCK:
+        if state["scanning"]:
+            return
+        state["scanning"] = True
+        state["progress"] = {"phase": "扫描中", "current": "",
+                             "files": 0, "drives": letters}
+    counter = [0]
+    threads = []
+    try:
+        for L in letters:
+            t = threading.Thread(target=walk_tree, args=(L + ":\\", counter),
+                                 daemon=True)
+            t.start()
+            threads.append(t)
+        last = time.time()
+        while any(t.is_alive() for t in threads):
+            time.sleep(1.0)
+            if time.time() - last > 30:
+                save_index()
+                last = time.time()
+    finally:
+        save_index()
+        with LOCK:
+            state["scanning"] = False
+            state["progress"]["phase"] = "完成"
+
+
+# ---------------------------------------------------------------- 目录监听（实时索引）
+
+_watch_pending = {}          # path -> "up" / "del"
+_watch_lock = threading.Lock()
+_observers = []
+
+
+if Observer:
+    DEBUG_WATCH = os.environ.get("MEDIAHUB_DEBUG_WATCH") == "1"
+
+    class _WatchHandler(FileSystemEventHandler):
+        def _up(self, path):
+            if DEBUG_WATCH:
+                print("[watch] up:", path, flush=True)
+            with _watch_lock:
+                _watch_pending[path] = "up"
+
+        def _del(self, path):
+            with _watch_lock:
+                _watch_pending[path] = "del"
+
+        def on_created(self, e):
+            self._up(e.src_path)
+
+        def on_modified(self, e):
+            self._up(e.src_path)
+
+        def on_moved(self, e):
+            self._del(e.src_path)
+            self._up(e.dest_path)
+
+        def on_deleted(self, e):
+            self._del(e.src_path)
+
+
+def _watch_loop():
+    while True:
+        time.sleep(2.5)
+        with _watch_lock:
+            batch = dict(_watch_pending)
+            _watch_pending.clear()
+        if not batch:
+            continue
+        if DEBUG_WATCH:
+            print("[watch] 处理 %d 个事件" % len(batch), flush=True)
+        changed = False
+        for path, kind in batch.items():
+            try:
+                if path.lower().startswith(ROOT.lower()):
+                    continue          # 忽略本应用自己的缓存文件
+                if os.path.splitext(path)[1].lower() not in MEDIA_EXTS:
+                    continue
+                iid = item_id(path)
+                if kind == "del" or not os.path.isfile(path):
+                    with LOCK:
+                        if state["items"].pop(iid, None):
+                            changed = True
+                    continue
+                st = os.stat(path)
+                new = make_item(os.path.dirname(path), os.path.basename(path), st)
+                if new:
+                    with LOCK:
+                        state["items"][new["id"]] = new
+                    changed = True
+            except OSError:
+                continue
+        if changed:
+            save_index()
+
+
+def start_watchers():
+    if not Observer:
+        return False
+    handler = _WatchHandler()
+    for d in list_drives():
+        try:
+            obs = Observer(timeout=3)
+            obs.schedule(handler, d["path"], recursive=True)
+            obs.daemon = True
+            obs.start()
+            _observers.append(obs)
+        except Exception:
+            continue
+    threading.Thread(target=_watch_loop, daemon=True).start()
+    return True
+
+
+# ---------------------------------------------------------------- 查询
+
+def get_sorted(view, key, q, sort, order):
+    """按条件过滤 + 排序，5 秒缓存（扫描期间也保持流畅）。"""
+    with LOCK:
+        n = len(state["items"])
+        items = list(state["items"].values())
+    sig = (view, key or "", q or "", sort or "date", order or "desc", n // 500)
+    if _sorted_cache["sig"] == sig and time.time() - _sorted_cache["ts"] < 5:
+        return _sorted_cache["list"]
+    ql = (q or "").lower()
+    out = []
+    for it in items:
+        if view == "image" and it["type"] != "image":
+            continue
+        if view == "video" and it["type"] != "video":
+            continue
+        if view == "type" and key and it["ext"].upper() != key.upper():
+            continue
+        if view == "size" and key and size_bucket(it)[0] != key:
+            continue
+        if view == "date" and key and dbucket(it)[0] != key:
+            continue
+        if view == "tag" and key and it.get("tag") != key:
+            continue
+        if ql and ql not in it["name"].lower():
+            continue
+        out.append(it)
+    keyfn = {"size": lambda x: x["size"],
+             "name": lambda x: x["name"].lower(),
+             "mtime": lambda x: x["mtime"]}.get(sort)
+    if keyfn is None:
+        keyfn = lambda x: x.get("ctime") or x.get("mtime") or 0
+    out.sort(key=keyfn, reverse=(order == "desc"))
+    _sorted_cache.update(sig=sig, list=out, ts=time.time())
+    return out
+
+
+# ---------------------------------------------------------------- API
+
+@app.route("/")
+def index_page():
+    return send_file(os.path.join(BUNDLE_DIR, "static", "index.html"))
+
+
+@app.route("/api/drives")
+def api_drives():
+    return jsonify(list_drives())
+
+
+@app.route("/api/status")
+def api_status():
+    with LOCK:
+        return jsonify(scanning=state["scanning"],
+                       progress=dict(state["progress"]),
+                       count=len(state["items"]),
+                       watching=bool(_observers),
+                       ffmpeg=bool(FFMPEG))
+
+
+@app.route("/api/scan", methods=["POST"])
+def api_scan():
+    data = request.get_json(silent=True) or {}
+    letters = data.get("drives")
+    all_letters = [d["letter"] for d in list_drives()]
+    if not letters:
+        letters = all_letters
+    else:
+        letters = [L for L in letters if L in all_letters] or all_letters
+    threading.Thread(target=scan_drives, args=(letters,), daemon=True).start()
+    return jsonify(ok=True, drives=letters)
+
+
+@app.route("/api/overview")
+def api_overview():
+    with LOCK:
+        n = len(state["items"])
+        items = list(state["items"].values())
+    sig = ("ov", n // 500)
+    if _ov_cache["sig"] == sig and time.time() - _ov_cache["ts"] < 5:
+        return jsonify(_ov_cache["data"])
+    by_ext, by_size, by_date = {}, {}, {}
+    n_img = n_vid = 0
+    total_size = 0
+    for it in items:
+        total_size += it["size"]
+        e = (it["ext"] or "?").upper()
+        g = by_ext.setdefault(e, {"key": e, "count": 0, "size": 0, "type": it["type"]})
+        g["count"] += 1
+        g["size"] += it["size"]
+        bk, bl = size_bucket(it)
+        g = by_size.setdefault(bk, {"key": bk, "label": bl, "count": 0, "size": 0})
+        g["count"] += 1
+        g["size"] += it["size"]
+        bk, _ = dbucket(it)
+        g = by_date.setdefault(bk, {"key": bk, "label": "", "count": 0})
+        g["count"] += 1
+        if it["type"] == "image":
+            n_img += 1
+        else:
+            n_vid += 1
+    for g in by_date.values():
+        g["label"] = DATE_LABELS.get(g["key"]) or _label_for(g["key"])
+    by_tag = {}
+    for it in items:
+        t = it.get("tag")
+        if not t:
+            continue
+        g = by_tag.setdefault(t, {"key": t, "label": t, "count": 0, "size": 0})
+        g["count"] += 1
+        g["size"] += it["size"]
+    data = {
+        "drives": list_drives(),
+        "total": n,
+        "total_size": total_size,
+        "img": n_img,
+        "vid": n_vid,
+        "types": sorted(by_ext.values(), key=lambda g: (-g["count"], g["key"])),
+        "sizes": sorted(by_size.values(), key=lambda g: SIZE_ORDER.index(g["key"])),
+        "dates": sorted(by_date.values(), key=lambda g: date_rank(g["key"])),
+        "tags": sorted(by_tag.values(), key=lambda g: -g["count"]),
+    }
+    _ov_cache.update(sig=sig, data=data, ts=time.time())
+    return jsonify(data)
+
+
+DATE_LABELS = {"d_today": "今天", "d_yest": "昨天", "d_week": "最近 7 天",
+               "d_month": "最近 30 天", "dy0": "更早"}
+
+
+def _label_for(key):
+    if key in DATE_LABELS:
+        return DATE_LABELS[key]
+    if key.startswith("dm"):
+        try:
+            return "%d 月" % int(key[2:])
+        except ValueError:
+            pass
+    if key.startswith("dy"):
+        try:
+            return "%d 年" % int(key[2:])
+        except ValueError:
+            pass
+    return key
+
+
+@app.route("/api/home")
+def api_home():
+    recent = get_sorted("all", "", "", "date", "desc")[:24]
+    big = get_sorted("all", "", "", "size", "desc")[:24]
+    vids = get_sorted("video", "", "", "date", "desc")[:24]
+    imgs = get_sorted("image", "", "", "date", "desc")[:24]
+    with LOCK:
+        total, total_size = len(state["items"]), 0
+        for it in state["items"].values():
+            total_size += it["size"]
+    return jsonify(strips=[
+        {"title": "最近添加", "key": "recent", "items": recent},
+        {"title": "占用空间最大", "key": "big", "items": big},
+        {"title": "最新视频", "key": "videos", "items": vids},
+        {"title": "最新照片", "key": "photos", "items": imgs},
+    ], total=total, total_size=total_size)
+
+
+@app.route("/api/items")
+def api_items():
+    view = request.args.get("view", "all")
+    key = request.args.get("key", "")
+    q = request.args.get("q", "").strip()
+    sort = request.args.get("sort", "date")
+    order = request.args.get("order", "desc")
+    limit = min(int(request.args.get("limit", 400) or 400), 1000)
+    offset = max(int(request.args.get("offset", 0) or 0), 0)
+    out = get_sorted(view, key, q, sort, order)
+    page = out[offset:offset + limit]
+    return jsonify(total=len(out), size_sum=sum(x["size"] for x in out),
+                   items=page)
+
+
+def crumbs_for(path):
+    path = os.path.normpath(path)
+    drive, rest = os.path.splitdrive(path)
+    if not drive:
+        return [{"name": path, "path": path}]
+    crumbs = [{"name": drive + "\\", "path": drive + "\\"}]
+    cur = drive + "\\"
+    for part in [p for p in rest.replace("/", "\\").split("\\") if p]:
+        cur = os.path.join(cur, part)
+        crumbs.append({"name": part, "path": cur})
+    return crumbs
+
+
+@app.route("/api/browse")
+def api_browse():
+    """文件夹视图：实时读取磁盘目录（不等扫描）。"""
+    path = request.args.get("path", "").strip()
+    q = request.args.get("q", "").strip().lower()
+    sort = request.args.get("sort", "date")
+    order = request.args.get("order", "desc")
+    drives = list_drives()
+    if not path:
+        path = drives[0]["path"] if drives else os.path.expanduser("~")
+    path = os.path.normpath(os.path.abspath(path))
+    if not os.path.isdir(path):
+        abort(400)
+    dirs, files = [], []
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if not should_skip(e.name):
+                            dirs.append({"name": e.name, "path": e.path})
+                    elif e.is_file():
+                        ext = os.path.splitext(e.name)[1].lower()
+                        if ext in MEDIA_EXTS:
+                            item = make_item(path, e.name, e.stat())
+                            if item and (not q or q in item["name"].lower()):
+                                files.append(item)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    # 每个子文件夹里的媒体数量（来自索引）
+    counts = {}
+    with LOCK:
+        for it in state["items"].values():
+            d = os.path.dirname(it["path"]).lower()
+            counts[d] = counts.get(d, 0) + 1
+    for d in dirs:
+        d["count"] = counts.get(d["path"].lower(), 0)
+    dirs.sort(key=lambda d: d["name"].lower())
+    keyfn = {"size": lambda x: x["size"],
+             "name": lambda x: x["name"].lower(),
+             "mtime": lambda x: x["mtime"]}.get(sort)
+    if keyfn is None:
+        keyfn = lambda x: x.get("ctime") or 0
+    files.sort(key=keyfn, reverse=(order == "desc"))
+    drive, rest = os.path.splitdrive(path)
+    parent = None
+    if rest.strip("\\/"):
+        parent = os.path.dirname(path)
+    return jsonify(path=path, parent=parent, crumbs=crumbs_for(path),
+                   dirs=dirs, files=files,
+                   drives=[d["letter"] for d in drives])
+
+
+# ---------------------------------------------------------------- 媒体服务
+
+def thumb_path_for(item):
+    key = hashlib.md5(("%s|%s|%s" % (item["path"].lower(), item["mtime"],
+                                     item["size"])).encode("utf-8", "surrogatepass")).hexdigest()
+    return os.path.join(THUMB_DIR, key + ".jpg")
+
+
+def ffmpeg_thumb(path):
+    if not FFMPEG:
+        return None
+    for ss in ("1", "0"):
+        try:
+            r = subprocess.run(
+                [FFMPEG, "-y", "-ss", ss, "-i", path, "-vframes", "1",
+                 "-vf", "scale='min(400,iw)':-2", "-f", "image2pipe",
+                 "-vcodec", "png", "pipe:1"],
+                capture_output=True, timeout=20,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+            if r.returncode == 0 and len(r.stdout) > 500:
+                im = Image.open(io.BytesIO(r.stdout)).convert("RGB")
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=82)
+                return buf.getvalue()
+        except Exception:
+            continue
+    return None
+
+
+def generate_thumb(item):
+    data = None
+    if item["type"] == "image":
+        try:
+            with Image.open(item["path"]) as im:
+                im = ImageOps.exif_transpose(im)
+                if im.mode not in ("RGB", "L"):
+                    im = im.convert("RGB")
+                im.thumbnail((400, 400))
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=82)
+                data = buf.getvalue()
+        except Exception:
+            data = None
+    else:
+        data = ffmpeg_thumb(item["path"])
+    if not data:
+        return None
+    tp = thumb_path_for(item)
+    try:
+        with open(tp, "wb") as f:
+            f.write(data)
+    except OSError:
+        return None
+    return tp
+
+
+def _live_item_by_path(path):
+    """按路径现场构造 item（文件夹视图里尚未进索引的文件）。"""
+    try:
+        if os.path.isfile(path):
+            return make_item(os.path.dirname(path), os.path.basename(path),
+                             os.stat(path))
+    except OSError:
+        pass
+    return None
+
+
+@app.route("/api/thumb")
+def api_thumb():
+    item = state["items"].get(request.args.get("id", ""))
+    if not item:
+        item = _live_item_by_path(request.args.get("path", ""))
+    if not item or not os.path.isfile(item["path"]):
+        abort(404)
+    tp = thumb_path_for(item)
+    if not os.path.exists(tp):
+        fut = thumb_futures.get(item["id"])
+        if fut is None:
+            fut = thumb_pool.submit(generate_thumb, item)
+            thumb_futures[item["id"]] = fut
+            fut.add_done_callback(lambda _f, k=item["id"]: thumb_futures.pop(k, None))
+        try:
+            tp = fut.result(timeout=25)
+        except Exception:
+            tp = None
+    if tp and os.path.exists(tp):
+        return send_file(tp, mimetype="image/jpeg", conditional=True, max_age=3600)
+    abort(404)
+
+
+def _live_item(iid):
+    """已废弃：缩略图/信息接口改为支持 path 参数直接定位。"""
+    return None
+
+
+@app.route("/api/file")
+def api_file():
+    path = request.args.get("path", "")
+    if not path:
+        item = state["items"].get(request.args.get("id", ""))
+        path = item["path"] if item else ""
+    if not path or not os.path.isfile(path):
+        abort(404)
+    if os.path.splitext(path)[1].lower() not in MEDIA_EXTS:
+        abort(403)   # 只允许读取媒体文件
+    return send_file(path, conditional=True)   # 支持 Range，视频可拖动播放
+
+
+def probe_image(path):
+    try:
+        with Image.open(path) as im:
+            return {"width": im.width, "height": im.height}
+    except Exception:
+        return {}
+
+
+def probe_video(path):
+    if not FFPROBE:
+        return {}
+    try:
+        r = subprocess.run(
+            [FFPROBE, "-v", "quiet", "-print_format", "json",
+             "-show_format", "-show_streams", path],
+            capture_output=True, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        meta = json.loads(r.stdout.decode("utf-8", "ignore") or "{}")
+        vs = next((s for s in meta.get("streams", [])
+                   if s.get("codec_type") == "video"), {})
+        out = {}
+        if vs.get("width"):
+            out["width"], out["height"] = vs["width"], vs["height"]
+        if vs.get("codec_name"):
+            out["codec"] = vs["codec_name"]
+        dur = vs.get("duration") or meta.get("format", {}).get("duration")
+        if dur:
+            out["duration"] = round(float(dur), 1)
+        return out
+    except Exception:
+        return {}
+
+
+@app.route("/api/info")
+def api_info():
+    item = state["items"].get(request.args.get("id", ""))
+    if not item:
+        item = _live_item_by_path(request.args.get("path", ""))
+    if not item:
+        abort(404)
+    info = dict(item)
+    if item["type"] == "image":
+        info.update(probe_image(item["path"]))
+    else:
+        info.update(probe_video(item["path"]))
+    return jsonify(info)
+
+
+# ---------------------------------------------------------------- 文件操作
+
+def unique_path(p):
+    if not os.path.exists(p):
+        return p
+    base, ext = os.path.splitext(p)
+    i = 1
+    while True:
+        np = "%s (%d)%s" % (base, i, ext)
+        if not os.path.exists(np):
+            return np
+        i += 1
+
+
+def item_id(path):
+    return hashlib.md5(path.lower().encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+@app.route("/api/clipboard", methods=["POST"])
+def api_clipboard():
+    data = request.get_json(force=True)
+    action = data.get("action")
+    if action not in ("copy", "cut"):
+        abort(400)
+    paths = [p for p in (data.get("paths") or []) if os.path.isfile(p)]
+    clipboard["action"] = action
+    clipboard["paths"] = paths
+    return jsonify(ok=True, count=len(paths), action=action)
+
+
+@app.route("/api/transfer", methods=["POST"])
+def api_transfer():
+    """复制或移动。paths 显式给出（拖拽/多选），否则用剪贴板（粘贴）。"""
+    data = request.get_json(force=True)
+    action = data.get("action") or clipboard["action"]
+    if action == "cut":            # 剪贴板语义 -> 传输语义
+        action = "move"
+    paths = data.get("paths")
+    if not paths:
+        paths = clipboard["paths"]
+    target = data.get("target") or ""
+    if action not in ("copy", "move"):
+        return jsonify(ok=False, error="无效操作"), 400
+    if not target or not os.path.isdir(target):
+        return jsonify(ok=False, error="目标文件夹不存在"), 400
+    done, errors = 0, []
+    for p in paths:
+        if not os.path.isfile(p):
+            errors.append("文件不存在或已被移动")
+            continue
+        name = os.path.basename(p)
+        try:
+            dst = unique_path(os.path.join(target, name))
+            if action == "move":
+                shutil.move(p, dst)
+                with LOCK:
+                    state["items"].pop(item_id(p), None)
+                new = make_item(target, os.path.basename(dst), os.stat(dst))
+                if new:
+                    with LOCK:
+                        state["items"][new["id"]] = new
+            else:
+                shutil.copy2(p, dst)
+            done += 1
+        except Exception as ex:
+            errors.append("%s: %s" % (name, ex))
+    if action == "move" and not data.get("paths"):
+        # 剪切是"一次性"的：粘贴成功后清空；复制可继续多次粘贴
+        clipboard["action"] = None
+        clipboard["paths"] = []
+    save_index()
+    return jsonify(ok=True, done=done, errors=errors)
+
+
+@app.route("/api/delete", methods=["POST"])
+def api_delete():
+    if not send2trash:
+        return jsonify(ok=False, error="缺少 send2trash 库，请运行: pip install send2trash"), 400
+    data = request.get_json(force=True)
+    paths = data.get("paths") or []
+    done, errors = 0, []
+    for p in paths:
+        if not os.path.isfile(p):
+            continue
+        try:
+            send2trash(p)
+            with LOCK:
+                state["items"].pop(item_id(p), None)
+            done += 1
+        except Exception as ex:
+            errors.append("%s: %s" % (os.path.basename(p), ex))
+    save_index()
+    return jsonify(ok=True, done=done, errors=errors)
+
+
+@app.route("/api/reveal", methods=["POST"])
+def api_reveal():
+    data = request.get_json(force=True)
+    p = data.get("path") or ""
+    item = state["items"].get(data.get("id", ""))
+    if item:
+        p = item["path"]
+    if not p or not os.path.isfile(p):
+        abort(404)
+    subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- 重命名
+
+@app.route("/api/rename", methods=["POST"])
+def api_rename():
+    data = request.get_json(force=True)
+    p = data.get("path") or ""
+    new_name = safe_name(data.get("new_name") or "", "")
+    if not new_name:
+        return jsonify(ok=False, error="名称不能为空"), 400
+    if not os.path.isfile(p):
+        return jsonify(ok=False, error="文件不存在"), 404
+    dst = os.path.join(os.path.dirname(p), new_name)
+    if os.path.exists(dst) and dst.lower() != p.lower():
+        return jsonify(ok=False, error="同名文件已存在"), 400
+    try:
+        os.rename(p, dst)
+    except OSError as ex:
+        return jsonify(ok=False, error=str(ex)), 400
+    with LOCK:
+        old = state["items"].pop(item_id(p), None)
+    item = make_item(os.path.dirname(dst), new_name, os.stat(dst))
+    if item:
+        if old:                       # 保留导入时的归类标注
+            for k in ("tag", "note", "imported"):
+                if k in old:
+                    item[k] = old[k]
+        with LOCK:
+            state["items"][item["id"]] = item
+    save_index()
+    return jsonify(ok=True, item=item)
+
+
+# ---------------------------------------------------------------- 导入归类
+
+_imports = {}      # batch -> {"files": [...], "bytes": int}
+
+
+def fmt_dur_s(s):
+    s = int(round(s))
+    h, m = s // 3600, s % 3600 // 60
+    return "%d:%02d:%02d" % (h, m, s % 60) if h else "%d:%02d" % (m, s % 60)
+
+
+@app.route("/api/import/upload", methods=["POST"])
+def api_import_upload():
+    """浏览器把拖进来的文件流式传到暂存区（不占内存）。"""
+    batch = safe_name(request.args.get("batch", "batch"), "batch")
+    name = safe_name(request.args.get("name", ""), "file")
+    bdir = os.path.join(STAGING_DIR, batch)
+    os.makedirs(bdir, exist_ok=True)
+    dst = unique_path(os.path.join(bdir, name))
+    size = 0
+    try:
+        with open(dst, "wb") as f:
+            while True:
+                chunk = request.stream.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                size += len(chunk)
+    except OSError as ex:
+        return jsonify(ok=False, error=str(ex)), 500
+    rec = _imports.setdefault(batch, {"files": [], "bytes": 0})
+    rec["files"].append(dst)
+    rec["bytes"] += size
+    return jsonify(ok=True, staged=len(rec["files"]), bytes=rec["bytes"])
+
+
+@app.route("/api/import/url", methods=["POST"])
+def api_import_url():
+    """接收从网页拖图进来时的图片链接，服务端下载到暂存区。"""
+    data = request.get_json(force=True)
+    batch = safe_name(data.get("batch", "batch"), "batch")
+    url = (data.get("url") or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return jsonify(ok=False, error="仅支持 http(s) 图片链接"), 400
+    bdir = os.path.join(STAGING_DIR, batch)
+    os.makedirs(bdir, exist_ok=True)
+    name = os.path.basename(urllib.parse.urlparse(url).path) or "image"
+    name = safe_name(name, "image")
+    dst = unique_path(os.path.join(bdir, name))
+    ctype = ""
+    try:
+        rq = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(rq, timeout=60) as resp, open(dst, "wb") as f:
+            shutil.copyfileobj(resp, f, 1 << 20)
+            ctype = resp.headers.get_content_type()
+    except Exception as ex:
+        try:
+            os.remove(dst)
+        except OSError:
+            pass
+        return jsonify(ok=False, error=str(ex)), 500
+    # 链接没有扩展名时按 content-type 补
+    if os.path.splitext(dst)[1].lower() not in MEDIA_EXTS:
+        ct_ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+                  "image/webp": ".webp", "image/bmp": ".bmp",
+                  "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov"}
+        want = ct_ext.get(ctype)
+        if not want:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            return jsonify(ok=False, error="链接不是可识别的媒体文件"), 400
+        new = unique_path(os.path.join(bdir, os.path.splitext(os.path.basename(dst))[0] + want))
+        os.replace(dst, new)
+        dst = new
+    rec = _imports.setdefault(batch, {"files": [], "bytes": 0})
+    rec["files"].append(dst)
+    rec["bytes"] += os.path.getsize(dst)
+    return jsonify(ok=True, staged=len(rec["files"]), name=os.path.basename(dst))
+
+
+@app.route("/api/import/commit", methods=["POST"])
+def api_import_commit():
+    """把暂存区文件归类入库：自动选盘、建目录、写资料清单、打标签。"""
+    data = request.get_json(force=True)
+    batch = data.get("batch", "")
+    rec = _imports.pop(batch, None)
+    if not rec:
+        return jsonify(ok=False, error="批次不存在或已导入"), 404
+    files = [f for f in rec["files"] if os.path.isfile(f)]
+    category = safe_name(data.get("category") or "", "未分类")
+    note = str(data.get("note") or "").strip()
+    by_date = bool(data.get("by_date"))
+    folder = library_root(data.get("drive"), need_bytes=rec["bytes"])
+    if by_date:
+        folder = os.path.join(folder, time.strftime("%Y-%m"))
+    folder = os.path.join(folder, category)
+    os.makedirs(folder, exist_ok=True)
+
+    entries, total = [], 0
+    for f in files:
+        name = os.path.basename(f)
+        dst = unique_path(os.path.join(folder, name))
+        try:
+            shutil.move(f, dst)
+        except OSError as ex:
+            entries.append({"名称": name, "错误": str(ex)})
+            continue
+        st = os.stat(dst)
+        item = make_item(folder, os.path.basename(dst), st)
+        if item:
+            item["tag"] = category
+            item["note"] = note
+            item["imported"] = time.time()
+            with LOCK:
+                state["items"][item["id"]] = item
+        _dir_tags[folder.lower()] = {"tag": category, "note": note}
+        ext = os.path.splitext(dst)[1].lower()
+        entry = {"名称": os.path.basename(dst), "类型": "图片" if ext in IMG_EXTS else "视频",
+                 "大小": st.st_size,
+                 "文件创建日期": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_ctime)),
+                 "导入日期": time.strftime("%Y-%m-%d %H:%M")}
+        info = probe_image(dst) if ext in IMG_EXTS else probe_video(dst)
+        if info.get("width"):
+            entry["分辨率"] = "%d×%d" % (info["width"], info["height"])
+        if info.get("duration"):
+            entry["时长"] = fmt_dur_s(info["duration"])
+        if note:
+            entry["备注"] = note
+        entries.append(entry)
+        total += st.st_size
+
+    manifest = os.path.join(folder, "_资料清单.json")
+    doc = {"分类": category, "备注": note, "目标位置": folder,
+           "更新时间": time.strftime("%Y-%m-%d %H:%M:%S"), "文件": []}
+    if os.path.exists(manifest):           # 同一分类多次导入时合并清单
+        try:
+            with open(manifest, encoding="utf-8") as fh:
+                doc["文件"] = json.load(fh).get("文件", [])
+        except Exception:
+            pass
+    doc["文件"].extend(entries)
+    doc["文件数"] = len(doc["文件"])
+    try:
+        with open(manifest, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+    save_index()
+    save_dir_tags()
+    shutil.rmtree(os.path.join(STAGING_DIR, batch), ignore_errors=True)
+    return jsonify(ok=True, folder=folder, count=len(entries),
+                   total=total, manifest=manifest)
+
+
+@app.route("/api/import/cancel", methods=["POST"])
+def api_import_cancel():
+    data = request.get_json(force=True)
+    batch = data.get("batch", "")
+    rec = _imports.pop(batch, None)
+    shutil.rmtree(os.path.join(STAGING_DIR, batch), ignore_errors=True)
+    return jsonify(ok=True, removed=len(rec["files"]) if rec else 0)
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def api_settings():
+    if request.method == "POST":
+        data = request.get_json(force=True)
+        if "library_name" in data:
+            _settings["library_name"] = safe_name(data.get("library_name"), "资料库")
+        if "library_drive" in data:
+            _settings["library_drive"] = str(data.get("library_drive") or "").strip().rstrip(":\\").upper()[:2]
+        if "backup_drive" in data:
+            _settings["backup_drive"] = str(data.get("backup_drive") or "").strip().rstrip(":\\").upper()[:2]
+        if "organize_by_date" in data:
+            _settings["organize_by_date"] = bool(data.get("organize_by_date"))
+        if "initialized" in data:
+            _settings["initialized"] = bool(data.get("initialized"))
+        if isinstance(data.get("ai"), dict):       # AI 模型配置
+            ai = _settings.setdefault("ai", {})
+            for k in ("protocol", "base_url", "api_key", "model",
+                      "chat_path", "models_path"):
+                if k in data["ai"]:
+                    ai[k] = str(data["ai"][k] or "").strip()
+        save_settings()
+    return jsonify(ok=True, settings=_settings, library_root=library_root())
+
+
+# ---------------------------------------------------------------- 重复文件清理
+
+dup_state = {"running": False, "done": 0, "total": 0, "phase": "",
+             "groups": [], "finished": 0}
+
+
+def _md5_file(path, quick=False):
+    """quick: 头部 256KB 粗筛指纹；否则三段指纹（头/中/尾各 1MB，小文件全量）。"""
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        if quick:
+            h.update(f.read(1 << 18))
+        else:
+            size = os.path.getsize(path)
+            h.update(f.read(1 << 20))
+            if size > (1 << 21):
+                f.seek(size >> 1)
+                h.update(f.read(1 << 20))
+                f.seek(-(1 << 20), 2)
+                h.update(f.read(1 << 20))
+            else:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+    return h.hexdigest()
+
+
+def dups_worker():
+    """两阶段比对：先按文件大小分组 → 首块指纹粗筛 → 全量 MD5 确认。"""
+    try:
+        with LOCK:
+            items = [i for i in state["items"].values() if i["size"] > 0]
+        by_size = {}
+        for it in items:
+            by_size.setdefault(it["size"], []).append(it)
+        cand = [v for v in by_size.values() if len(v) > 1]
+        dup_state.update(running=True, done=0, groups=[],
+                         total=sum(len(v) for v in cand), phase="指纹比对中")
+        buckets, n = {}, 0
+        for group in cand:
+            for it in group:
+                try:
+                    key = _md5_file(it["path"], quick=True)
+                except OSError:
+                    key = None
+                if key:
+                    buckets.setdefault((it["size"], key), []).append(it)
+                n += 1
+                dup_state["done"] = n
+        groups_map = {}
+        m = 0
+        dup_state["phase"] = "全量校验中"
+        for group in buckets.values():
+            if len(group) < 2:
+                continue
+            for it in group:
+                try:
+                    key = _md5_file(it["path"])
+                except OSError:
+                    continue
+                groups_map.setdefault(key, []).append(it)
+                m += 1
+                dup_state["done"] = dup_state["total"] + m
+        groups = []
+        for group in groups_map.values():
+            if len(group) < 2:
+                continue
+            group.sort(key=lambda x: x.get("ctime") or 0)
+            groups.append({"key": group[0]["id"], "size": group[0]["size"],
+                           "items": group})
+        groups.sort(key=lambda g: -g["size"] * (len(g["items"]) - 1))
+        dup_state.update(groups=groups, running=False, finished=time.time(),
+                         phase="完成")
+    except Exception:
+        dup_state.update(running=False, phase="分析出错")
+
+
+@app.route("/api/dups/scan", methods=["POST"])
+def api_dups_scan():
+    if dup_state["running"]:
+        return jsonify(ok=True, running=True)
+    threading.Thread(target=dups_worker, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.route("/api/dups")
+def api_dups():
+    groups = dup_state["groups"]
+    wasted = sum(g["size"] * (len(g["items"]) - 1) for g in groups)
+    dupcnt = sum(len(g["items"]) - 1 for g in groups)
+    return jsonify(running=dup_state["running"], done=dup_state["done"],
+                   total=dup_state["total"], phase=dup_state["phase"],
+                   groups=groups[:400], wasted=wasted, dup_count=dupcnt)
+
+
+@app.route("/api/dups/delete", methods=["POST"])
+def api_dups_delete():
+    if not send2trash:
+        return jsonify(ok=False, error="缺少 send2trash 库"), 400
+    data = request.get_json(force=True)
+    paths = data.get("paths") or []
+    done, errors = 0, []
+    delset = set()
+    for p in paths:
+        if os.path.isfile(p):
+            try:
+                send2trash(p)
+                with LOCK:
+                    state["items"].pop(item_id(p), None)
+                delset.add(p.lower())
+                done += 1
+            except Exception as ex:
+                errors.append(str(ex))
+    for g in dup_state["groups"]:
+        g["items"] = [i for i in g["items"] if i["path"].lower() not in delset]
+    dup_state["groups"] = [g for g in dup_state["groups"] if len(g["items"]) > 1]
+    save_index()
+    return jsonify(ok=True, done=done, errors=errors)
+
+
+# ---------------------------------------------------------------- 启动
+
+def log(*a):
+    """打包成无控制台应用时 sys.stdout 为 None，打印需兜底。"""
+    if sys.stdout:
+        try:
+            print(*a, flush=True)
+        except Exception:
+            pass
+
+
+def open_browser():
+    try:
+        webbrowser.open("http://%s:%d" % (HOST, PORT))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    log("=" * 56)
+    log("  %s   http://%s:%d" % (APP_NAME, HOST, PORT))
+    log("  视频缩略图: %s" % ("可用" if FFMPEG else "未安装 ffmpeg，暂用占位图"))
+    log("=" * 56)
+    n = load_index()
+    if n:
+        log("已加载缓存索引: %d 个媒体文件" % n)
+    atexit.register(save_index)
+    load_settings()
+    load_dir_tags()
+    watching = start_watchers()
+    log("目录监听: %s" % ("已开启（实时索引）" if watching else "未启用，可 pip install watchdog"))
+    letters = [d["letter"] for d in list_drives()]
+    threading.Thread(target=scan_drives, args=(letters,), daemon=True).start()
+    if os.environ.get("MEDIAHUB_NO_BROWSER") != "1":
+        threading.Timer(1.2, open_browser).start()
+    app.run(host=HOST, port=PORT, threaded=True, debug=False)

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>资料管家 MediaHub</title>
+<link rel="icon" type="image/png" href="/static/icon.png">
+<link rel="apple-touch-icon" href="/static/icon.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div id="win">
+  <header id="titlebar">
+    <div class="traffic" aria-hidden="true">
+      <span class="tl red"></span><span class="tl yellow"></span><span class="tl green"></span>
+    </div>
+    <img id="appicon" src="/static/icon.png" alt="资料管家">
+    <button class="tbtn" id="btn-back" title="后退"></button>
+    <button class="tbtn" id="btn-fwd" title="前进"></button>
+    <div id="crumb"></div>
+    <div class="flex1"></div>
+    <div id="scanpill" class="hidden"><span class="spin"></span><span id="scanpill-text">正在扫描…</span></div>
+    <div id="searchwrap"><span id="searchicon"></span><input id="search" type="text" placeholder="搜索" spellcheck="false" autocomplete="off"></div>
+    <div class="seg" id="layoutseg">
+      <button id="lay-grid" class="active" title="图标视图"></button>
+      <button id="lay-list" title="列表视图"></button>
+    </div>
+    <button class="tbtn" id="btn-sort" title="排序选项"></button>
+    <button class="tbtn" id="btn-refresh" title="刷新"></button>
+    <div id="sortmenu" class="menu hidden"></div>
+  </header>
+
+  <div id="progress"><div id="progress-bar"></div></div>
+
+  <div id="main">
+    <aside id="sidebar"></aside>
+    <div id="content">
+      <div id="viewhead">
+        <div id="viewhead-text">
+          <h1 id="viewtitle">主页</h1>
+          <div id="viewsub"></div>
+        </div>
+        <div class="flex1"></div>
+        <button class="btn primary" id="btn-import" title="导入图片/视频，也可以直接拖进窗口"></button>
+        <input id="import-input" type="file" multiple accept="image/*,video/*" class="hidden">
+        <button class="btn" id="btn-copy" title="复制 (Ctrl+C)"></button>
+        <button class="btn" id="btn-cut" title="剪切 (Ctrl+X)"></button>
+        <button class="btn" id="btn-paste" title="粘贴 (Ctrl+V)"></button>
+        <button class="btn" id="btn-rename" title="重命名 (F2)"></button>
+        <button class="btn danger" id="btn-del" title="删除到回收站 (Delete)"></button>
+      </div>
+      <div id="pathbar" class="hidden"></div>
+      <div id="scroller">
+        <div id="homeview" class="hidden"></div>
+        <div id="dupsview" class="hidden"></div>
+        <div id="grid"></div>
+        <div id="listview" class="hidden"></div>
+        <div id="empty" class="hidden"></div>
+        <div id="sentinel" class="hidden"><button class="btn" id="btn-more">加载更多</button></div>
+      </div>
+    </div>
+  </div>
+
+  <footer id="statusbar"><span id="status-text">就绪</span></footer>
+</div>
+
+<div id="quicklook" class="hidden">
+  <div id="ql-panel">
+    <div id="ql-media">
+      <button id="ql-prev" class="ql-nav" title="上一个 (←)"></button>
+      <div id="ql-stage"></div>
+      <button id="ql-next" class="ql-nav" title="下一个 (→)"></button>
+    </div>
+    <aside id="ql-info">
+      <div id="ql-name"></div>
+      <div id="ql-count"></div>
+      <div id="ql-rows"></div>
+      <div id="ql-actions">
+        <button class="btn" id="ql-reveal">在资源管理器中显示</button>
+        <button class="btn danger" id="ql-del">删除</button>
+      </div>
+    </aside>
+    <button id="ql-close" title="关闭 (Esc)">✕</button>
+  </div>
+</div>
+
+<div id="band" class="hidden"></div>
+
+<div id="rename-modal" class="modal hidden">
+  <div class="dialog">
+    <h3>重命名</h3>
+    <input id="rename-input" type="text" spellcheck="false" autocomplete="off">
+    <div class="dlg-err hidden" id="rename-err"></div>
+    <div class="dlg-btns">
+      <button class="btn" id="rename-cancel">取消</button>
+      <button class="btn primary" id="rename-ok">好</button>
+    </div>
+  </div>
+</div>
+
+<div id="import-overlay" class="hidden"><div class="ovl-box">松开鼠标，开始导入整理</div></div>
+
+<div id="import-modal" class="modal hidden">
+  <div class="dialog wide">
+    <h3 id="im-title">导入整理</h3>
+    <div id="im-summary" class="im-summary hidden"></div>
+    <div id="im-progress" class="hidden">
+      <div class="pbar"><i id="im-bar"></i></div>
+      <div class="im-text" id="im-text"></div>
+    </div>
+    <div id="im-form">
+      <div class="frow"><label>这批内容是什么</label>
+        <input id="im-category" list="im-cats" placeholder="例如：产品图（会作为文件夹名）" spellcheck="false" autocomplete="off">
+        <datalist id="im-cats"></datalist>
+        <button class="btn small" id="im-ai" title="让 AI 根据文件名自动判断分类和备注"></button>
+      </div>
+      <div class="frow"><label>备注说明</label>
+        <input id="im-note" placeholder="可选，会写进资料清单（_资料清单.json）" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="frow"><label>资料库名称</label><input id="im-lib" spellcheck="false" autocomplete="off"></div>
+      <div class="frow"><label>保存到哪个盘</label><select id="im-drive"></select></div>
+      <div class="frow"><label>子文件夹</label>
+        <label class="chk"><input type="checkbox" id="im-bydate"> 按月份自动分组（如 2026-10）</label>
+      </div>
+      <div class="im-path" id="im-path"></div>
+    </div>
+    <div class="dlg-btns">
+      <button class="btn" id="im-cancel">取消</button>
+      <button class="btn primary" id="im-ok">开始导入</button>
+    </div>
+  </div>
+</div>
+
+<div id="ai-modal" class="modal hidden">
+  <div class="dialog">
+    <h3>AI 模型配置</h3>
+    <div class="frow"><label>协议类型</label>
+      <select id="ai-protocol">
+        <option value="openai">OpenAI 兼容协议（推荐）</option>
+        <option value="ollama">Ollama 本地模型</option>
+        <option value="custom">自定义协议（自填路径）</option>
+      </select>
+    </div>
+    <div class="frow"><label>接口地址</label>
+      <input id="ai-base" placeholder="如 https://api.deepseek.com 或 http://127.0.0.1:11434" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="frow"><label>API Key</label>
+      <input id="ai-key" type="password" placeholder="本地服务可留空" autocomplete="off">
+    </div>
+    <div class="frow ai-custom-only hidden"><label>模型列表路径</label>
+      <input id="ai-models-path" placeholder="/v1/models" spellcheck="false">
+    </div>
+    <div class="frow ai-custom-only hidden"><label>对话路径</label>
+      <input id="ai-chat-path" placeholder="/v1/chat/completions" spellcheck="false">
+    </div>
+    <div class="frow"><label>模型</label>
+      <input id="ai-model" list="ai-model-list" placeholder="填写模型名，或点下面按钮获取列表" spellcheck="false" autocomplete="off">
+      <datalist id="ai-model-list"></datalist>
+    </div>
+    <div class="dlg-err hidden" id="ai-err"></div>
+    <div class="im-path" id="ai-hint"></div>
+    <div class="dlg-btns">
+      <button class="btn" id="ai-fetch">一键获取模型列表</button>
+      <span class="flex1"></span>
+      <button class="btn" id="ai-cancel">取消</button>
+      <button class="btn primary" id="ai-save">保存</button>
+    </div>
+  </div>
+</div>
+
+<div id="setup-modal" class="modal hidden">
+  <div class="dialog">
+    <h3 id="su-title">欢迎使用资料管家</h3>
+    <div class="im-summary" id="su-sub"></div>
+    <div class="frow"><label>主盘（默认导入）</label><select id="su-primary"></select></div>
+    <div class="frow"><label>次盘（主盘满了）</label><select id="su-backup"></select></div>
+    <div class="frow"><label>资料库名称</label><input id="su-lib" value="资料库" spellcheck="false" autocomplete="off"></div>
+    <div class="frow"><label>子文件夹</label>
+      <label class="chk"><input type="checkbox" id="su-bydate" checked> 按月份自动分组（如 2026-10）</label>
+    </div>
+    <div class="dlg-err hidden" id="su-err"></div>
+    <div class="dlg-btns">
+      <button class="btn primary" id="su-ok">保存并开始使用</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

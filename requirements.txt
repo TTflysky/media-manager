@@ -1,0 +1,4 @@
+flask
+pillow
+send2trash
+psutil
