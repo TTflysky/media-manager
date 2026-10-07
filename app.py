@@ -194,6 +194,27 @@ def pick_import_drive(need_bytes=0):
     return all_drives[0]["letter"] if all_drives else "C"
 
 
+_lib_root_cache = {"key": None, "val": ""}
+
+
+def lib_root_cached():
+    """给「逐条判定」用的资料库根（带缓存）。
+
+    踩过的坑：annotate_item 会逐条调 _in_library → library_root()，而 library_root 在
+    library_drive 为空时会退化成「挑剩余空间最大的盘」（要扫所有盘）。__main__ 里
+    load_index() 原本跑在 load_settings() 之前，那时设置还是空的 —— 于是 9.6 万条
+    × 每次全盘探测 = 启动假死十几分钟。缓存按「库名/库盘」作 key，设置一变自动失效。
+    """
+    key = (_settings.get("library_drive"), _settings.get("library_name"))
+    if _lib_root_cache["key"] != key:
+        _lib_root_cache["key"] = key
+        try:
+            _lib_root_cache["val"] = library_root() or ""
+        except Exception:
+            _lib_root_cache["val"] = ""
+    return _lib_root_cache["val"]
+
+
 def library_root(drive="", need_bytes=0):
     """导入资料库根目录。drive 为空 = 自动（主盘优先）；指定盘不可用时自动兜底。"""
     name = _settings.get("library_name") or "资料库"
@@ -903,10 +924,7 @@ def _norm_prefix(p):
 
 
 def _in_library(path):
-    try:
-        root = library_root()
-    except Exception:
-        root = ""
+    root = lib_root_cached()
     if not root:
         return False
     return _norm_prefix(path).startswith(_norm_prefix(root))
@@ -2408,6 +2426,7 @@ def features_worker(threads=4, limit=0):
             _feat_state["running"] = False
             _feat_state["finished"] = time.time()
             _feat_state["phase"] = "已停止" if _feat_state.get("stop") else "完成"
+        _pending_cache["ts"] = 0.0        # 扫描一结束就让「待补数量」立刻刷新（别再吃 3 秒缓存）
 
 
 _pending_cache = {"n": 0, "ts": 0.0}
@@ -3319,13 +3338,15 @@ if __name__ == "__main__":
     log("  %s   http://%s:%d" % (APP_NAME, HOST, PORT))
     log("  视频缩略图: %s" % ("可用" if FFMPEG else "未安装 ffmpeg，暂用占位图"))
     log("=" * 56)
+    # 顺序很重要：索引清洗、来源分层、以及"资料库根"都依赖设置，
+    # 所以必须先 load_settings 再 load_index（否则 library_root 会退化去扫全盘）
+    load_settings()
+    load_dir_tags()
+    _migrate_legacy_cache()
     n = load_index()
     if n:
         log("已加载缓存索引: %d 个媒体文件" % n)
     atexit.register(save_index)
-    _migrate_legacy_cache()
-    load_settings()
-    load_dir_tags()
     watching = start_watchers()
     log("目录监听: %s" % ("已开启（实时索引）" if watching else "未启用，可 pip install watchdog"))
     letters = [d["letter"] for d in list_drives()]
