@@ -240,6 +240,10 @@ function buildSidebar() {
         <span class="ic" style="color:#ff9f0a">❓</span><span>疑似</span>
         <span class="cnt">${(jk.mid || 0).toLocaleString()}</span></div>
       <div class="sb-filter-note">合计 ${fmtGB(jk.high_size)} · 卡片角标说明判定原因</div>
+      <div class="sb-item frow" id="sb-feat" title="读照片的拍摄信息与感知哈希：用来加固保护判定、并按内容找相似图">
+        <span class="ic" style="color:#5e5ce6">◎</span><span>特征扫描</span>
+        <span class="cnt" id="feat-cnt"></span></div>
+      <div class="sb-filter-note" id="feat-note">读拍摄信息与相似特征（零费用，可随时停）</div>
     </div>`);
 
     const srcRows = ((ov && ov.srcs) || []).slice(0, 7);
@@ -326,6 +330,9 @@ function buildSidebar() {
     state.filters.tier = "";
     navigate({ mode: "filtered", label: s ? "来源：" + s : "筛选结果" });
   }));
+  const frow = sb.querySelector("#sb-feat");
+  if (frow) frow.addEventListener("click", () => openFeatMenu(frow));
+  updateFeatBox();
   const ft = sb.querySelector("#f-time");
   if (ft) {
     ft.value = state.filters.time || "mtime";
@@ -1124,6 +1131,10 @@ function renderQL() {
       info.width ? ["分辨率", `${info.width} × ${info.height}`] : null,
       info.duration ? ["时长", fmtDur(info.duration)] : null,
       info.codec ? ["编码", info.codec.toUpperCase()] : null,
+      info.shot_at ? ["拍摄时间", fmtDate(info.shot_at)] : null,
+      info.camera ? ["拍摄设备", info.camera] : null,
+      info.lens ? ["镜头", info.lens] : null,
+      info.gps ? ["拍摄位置", `${info.gps[0].toFixed(5)}, ${info.gps[1].toFixed(5)}`] : null,
       ["创建时间", fmtDate(it.ctime)],
       ["修改时间", fmtDate(it.mtime)],
       ["位置", it.path, true],
@@ -1136,6 +1147,25 @@ function renderQL() {
       navigate({ mode: "folder", path: loc.parentNode ? require_dir(it.path) : "", label: "" });
     });
   }).catch(() => {});
+  const simBtn = $("#ql-sim");
+  if (simBtn) simBtn.onclick = async () => {
+    simBtn.disabled = true;
+    try {
+      const r = await api(`/api/features/similar?id=${encodeURIComponent(it.id)}&dist=12`);
+      if (!r.ok || !(r.items || []).length || r.items.length < 2) {
+        toast(r.error || "没找到相似的图（想更准可以先把特征扫描跑完）");
+        return;
+      }
+      ql.list = r.items;
+      ql.idx = 0;
+      toast(`找到 ${r.items.length - 1} 张相似（共 ${r.total} 张含自己）：用 ←/→ 对比，不对的直接删`);
+      renderQL();
+    } catch (ex) {
+      toast("查找失败：" + (ex && ex.message || ex));
+    } finally {
+      simBtn.disabled = false;
+    }
+  };
   $("#ql-reveal").onclick = async () => { await jpost("/api/reveal", { id: it.id, path: it.path }); };
   $("#ql-del").onclick = async () => {
     if (!confirm(`确定把 “${it.name}” 移到废纸篓吗？`)) return;
@@ -2109,6 +2139,7 @@ const doSearch = debounce(() => {
 /* ---------------- 状态轮询（实时） ---------------- */
 let pollTimer = null;
 async function pollStatus() {
+  pollFeatures();
   try {
     const s = await api("/api/status");
     const was = state.scanning;
@@ -2231,6 +2262,62 @@ function openMarkMenu(btn) {
     } catch (ex) {
       toast("操作失败：" + (ex && ex.message || ex));
     }
+  });
+}
+
+/* 特征扫描：读拍摄信息与感知哈希。零费用、增量、可停可续 */
+let _featLast = 0;
+
+async function pollFeatures() {
+  if (Date.now() - _featLast < 4000) return;
+  _featLast = Date.now();
+  try {
+    state.feat = await api("/api/features/progress");
+    updateFeatBox();
+  } catch (e) {}
+}
+
+function updateFeatBox() {
+  const f = state.feat || {};
+  const cnt = $("#feat-cnt");
+  const note = $("#feat-note");
+  if (!cnt) return;
+  const stored = f.stored || 0;
+  if (f.running) {
+    cnt.textContent = `${(f.done || 0).toLocaleString()}/${(f.total || 0).toLocaleString()}`;
+    cnt.style.color = "var(--accent)";
+    if (note) note.textContent = "正在扫描…点一下可停止（下次接着跑）";
+    return;
+  }
+  cnt.style.color = "";
+  const pending = f.pending;
+  cnt.textContent = pending ? `待补 ${pending.toLocaleString()}` : "";
+  if (note) {
+    note.textContent = pending
+      ? `已算 ${stored.toLocaleString()} 张，点一下开始补全`
+      : `已算 ${stored.toLocaleString()} 张，已是最新`;
+  }
+}
+
+function openFeatMenu(btn) {
+  const f = state.feat || {};
+  if (f.running) {
+    return showChatMenu(btn, [{ v: "stop", label: "停止扫描（下次接着跑）" }], async () => {
+      await jpost("/api/features/scan", { stop: true });
+      toast("已请求停止，正在保存进度…");
+      setTimeout(pollFeatures, 800);
+    });
+  }
+  const pending = f.pending || 0;
+  if (!pending) return toast("特征已经是最新的，无需补全");
+  showChatMenu(btn, [
+    { v: "500", label: "先试 500 张（约半分钟，零费用）" },
+    { v: "all", label: `补全全部（${pending.toLocaleString()} 张，可随时停）` },
+  ], async (v) => {
+    await jpost("/api/features/scan", { limit: v === "500" ? 500 : 0, threads: 4 });
+    toast(v === "500" ? "已开始扫描 500 张" : "已开始补全全部照片");
+    _featLast = 0;
+    setTimeout(pollFeatures, 600);
   });
 }
 
@@ -2388,6 +2475,7 @@ function bindGlobal() {
   });
   $("#btn-chat").addEventListener("click", () => toggleChat());
   bindChips();
+  pollFeatures();
   $("#chat-close").addEventListener("click", () => toggleChat(false));
   $("#chat-msgs").addEventListener("click", (e) => {
     const rv = e.target.closest("[data-reveal]");

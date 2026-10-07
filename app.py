@@ -971,7 +971,11 @@ def annotate_item(it):
     """给一条索引补上来源分层与垃圾评分（幂等；派生字段不入盘，加载后重算）。"""
     tier, src = classify_source(it["path"])
     score, bits = 0, 0
-    if tier != "mine" and not _is_kept(it["path"]):
+    if not _feats_loaded:
+        load_features()
+    f = _feats.get(it["id"])
+    # 扫到拍摄信息（相机/手机机型）就一律保护 —— 真照片不可能靠路径规则判垃圾
+    if not (f and f.get("cam")) and tier != "mine" and not _is_kept(it["path"]):
         if src in ("微信", "QQ"):
             score += 55
             bits |= 1 << JB["应用数据目录"]
@@ -994,6 +998,9 @@ def annotate_item(it):
         if it.get("type") == "image" and (it.get("size") or 0) < 60 * 1024:
             score += 10
             bits |= 1 << JB["极小图片"]
+        if f and it.get("type") == "image":
+            score += 10                      # 扫过且没有拍摄信息 → 更像缓存/截图
+            bits |= 1 << JB["无拍摄信息"]
         score = min(100, score)
     it["tier"] = sys.intern(tier)
     it["src"] = sys.intern(src or "")
@@ -1600,10 +1607,80 @@ def api_file():
     return send_file(path, conditional=True)   # 支持 Range，视频可拖动播放
 
 
+def _exif_str(v):
+    if isinstance(v, bytes):
+        v = v.decode("utf-8", "ignore")
+    return str(v or "").strip()[:60]
+
+
+def _exif_ts(v):
+    """EXIF 时间字符串 -> 时间戳（失败返回 0）。"""
+    if not v:
+        return 0
+    s = str(v).strip().replace(":", "-", 2)
+    try:
+        import datetime as _dt
+        return _dt.datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+    except Exception:
+        return 0
+
+
+def _exif_gps(v):
+    try:
+        return float(v[0]) + float(v[1]) / 60.0 + float(v[2]) / 3600.0
+    except Exception:
+        return None
+
+
+def _read_exif(im):
+    """读拍摄信息：机型/镜头/拍摄时间/GPS/方向。读不到就返回空，绝不抛错。"""
+    out = {}
+    try:
+        ex = im.getexif()
+    except Exception:
+        return out
+    if not ex:
+        return out
+    make = _exif_str(ex.get(271))
+    model = _exif_str(ex.get(272))
+    cam = ""
+    if make and model:
+        cam = model if make.lower() in model.lower() else "%s %s" % (make, model)
+    else:
+        cam = model or make
+    if cam:
+        out["camera"] = cam
+    if ex.get(42036):
+        out["lens"] = _exif_str(ex.get(42036))
+    ts = _exif_ts(ex.get(36867) or ex.get(36868) or ex.get(306))
+    if ts:
+        out["shot_at"] = int(ts)
+    try:
+        g = ex.get_ifd(0x8825)
+        lat = _exif_gps(g.get(2))
+        lng = _exif_gps(g.get(4))
+        if lat is not None and lng is not None:
+            if str(g.get(1, "N")).upper().startswith("S"):
+                lat = -lat
+            if str(g.get(3, "E")).upper().startswith("W"):
+                lng = -lng
+            out["gps"] = [round(lat, 6), round(lng, 6)]
+    except Exception:
+        pass
+    if ex.get(274):
+        try:
+            out["orientation"] = int(ex.get(274))
+        except Exception:
+            pass
+    return out
+
+
 def probe_image(path):
     try:
         with Image.open(path) as im:
-            return {"width": im.width, "height": im.height}
+            out = {"width": im.width, "height": im.height}
+            out.update(_read_exif(im))
+            return out
     except Exception:
         return {}
 
@@ -2173,6 +2250,236 @@ def api_source_mark():
     save_index()
     return jsonify(ok=True, changed=changed, overrides=_settings.get("source_overrides"),
                    keep=_settings.get("junk_keep"))
+
+
+# ---------------------------------------------------------------- 本机特征扫描（拍摄信息 + 感知哈希）
+# 零模型费用：只读图片头与降采样像素。增量：大小/修改时间没变的直接跳过；
+# 随时可停，下次接着跑。产物落在用户数据目录的 features.json，重装不丢。
+
+FEATURES_FILE = os.path.join(DATA_DIR, "features.json")
+_feats = {}
+_feats_loaded = False
+_feat_lock = threading.Lock()
+_feat_state = {"running": False, "stop": False, "done": 0, "total": 0,
+               "phase": "", "errors": 0, "started": 0, "finished": 0}
+
+
+def load_features():
+    """读特征库（懒加载，只读一次）。"""
+    global _feats, _feats_loaded
+    if _feats_loaded:
+        return _feats
+    try:
+        with open(FEATURES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        _feats = data if isinstance(data, dict) else {}
+    except Exception:
+        _feats = {}
+    _feats_loaded = True
+    return _feats
+
+
+def save_features():
+    tmp = FEATURES_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_feats, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, FEATURES_FILE)
+    except OSError:
+        pass
+
+
+def feat_of(iid):
+    return _feats.get(iid) if _feats_loaded else None
+
+
+def _perceptual_hashes(im):
+    """aHash + dHash（各 64 位）。纯 PIL 实现，不引入 numpy，安装包不会变大。"""
+    g = im.convert("L")
+    a = g.resize((8, 8), Image.BILINEAR)
+    px = a.tobytes()
+    avg = sum(px) / 64.0
+    ha = 0
+    for i, v in enumerate(px):
+        if v > avg:
+            ha |= 1 << i
+    d = g.resize((9, 8), Image.BILINEAR)
+    dp = d.tobytes()
+    hd = 0
+    for r in range(8):
+        base = r * 9
+        for c in range(8):
+            if dp[base + c] > dp[base + c + 1]:
+                hd |= 1 << (r * 8 + c)
+    return ha, hd
+
+
+def extract_features(path):
+    """读一张图的拍摄信息 + 感知哈希。draft() 让 JPEG 走降采样解码，快很多。"""
+    with Image.open(path) as im:
+        try:
+            im.draft("L", (64, 64))
+        except Exception:
+            pass
+        exif = _read_exif(im)
+        ha, hd = 0, 0
+        try:
+            ha, hd = _perceptual_hashes(im)
+        except Exception:
+            pass
+    out = {}
+    if ha or hd:
+        out["a"] = "%016x" % ha
+        out["d"] = "%016x" % hd
+    if exif.get("camera"):
+        out["cam"] = exif["camera"]
+    if exif.get("shot_at"):
+        out["dt"] = int(exif["shot_at"])
+    if exif.get("gps"):
+        out["g"] = exif["gps"]
+    return out
+
+
+def _reannotate_ids(ids):
+    """只重算这批（扫描过程中滚动静默更新，避免每批都全量重算）。"""
+    with LOCK:
+        targets = [state["items"][i] for i in ids if i in state["items"]]
+    for it in targets:
+        annotate_item(it)
+    bust_caches()
+
+
+def features_worker(threads=4, limit=0):
+    """可续跑的特征扫描：只处理没算过（或大小/时间变了）的图片。"""
+    load_features()
+    with LOCK:
+        images = [(it["id"], it["path"], it.get("size") or 0, it.get("mtime") or 0)
+                  for it in state["items"].values() if it.get("type") == "image"]
+    todo = [j for j in images
+            if not (lambda f: f and f.get("s") == j[2] and abs((f.get("t") or 0) - j[3]) < 1)(_feats.get(j[0]))]
+    if limit:
+        todo = todo[:limit]
+    with _feat_lock:
+        _feat_state.update(running=True, stop=False, done=0, total=len(todo),
+                           phase="扫描拍摄信息与相似特征", errors=0,
+                           started=time.time(), finished=0)
+    if not todo:
+        with _feat_lock:
+            _feat_state.update(running=False, phase="已是最新", finished=time.time())
+        return
+    batch = []
+
+    def one(job):
+        if _feat_state.get("stop"):
+            return None
+        iid, path, size, mt = job
+        rec = {"s": size, "t": mt}
+        try:
+            rec.update(extract_features(path))
+        except Exception:
+            rec["bad"] = 1                 # 记下来，读不了的文件不必每次重试
+            with _feat_lock:
+                _feat_state["errors"] = _feat_state.get("errors", 0) + 1
+        with _feat_lock:
+            _feats[iid] = rec
+            _feat_state["done"] = _feat_state.get("done", 0) + 1
+            batch.append(iid)
+            if len(batch) >= 400:
+                ids, batch[:] = batch[:], []
+                save_features()
+                _reannotate_ids(ids)
+        return iid
+
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=max(1, int(threads or 4))) as pool:
+            list(pool.map(one, todo))
+    finally:
+        save_features()
+        if batch:
+            _reannotate_ids(batch[:])
+        reannotate()                       # 收尾全量对齐（保证保护规则无遗漏）
+        with _feat_lock:
+            _feat_state["running"] = False
+            _feat_state["finished"] = time.time()
+            _feat_state["phase"] = "已停止" if _feat_state.get("stop") else "完成"
+
+
+_pending_cache = {"n": 0, "ts": 0.0}
+
+
+def features_pending():
+    """还有多少张图没算（或已失效）。3 秒缓存，够界面轮询用。"""
+    now = time.time()
+    if now - _pending_cache["ts"] < 3:
+        return _pending_cache["n"]
+    load_features()
+    with LOCK:
+        items = [(it["id"], it.get("size") or 0, it.get("mtime") or 0)
+                 for it in state["items"].values() if it.get("type") == "image"]
+    n = 0
+    for iid, size, mt in items:
+        f = _feats.get(iid)
+        if not (f and f.get("s") == size and abs((f.get("t") or 0) - mt) < 1):
+            n += 1
+    _pending_cache.update(n=n, ts=now)
+    return n
+
+
+@app.route("/api/features/progress")
+def api_features_progress():
+    load_features()
+    with _feat_lock:
+        st = dict(_feat_state)
+        busy = st.get("running")
+    st["stored"] = len(_feats)
+    if not busy:
+        st["pending"] = features_pending()
+    return jsonify(st)
+
+
+@app.route("/api/features/scan", methods=["POST"])
+def api_features_scan():
+    data = request.get_json(silent=True) or {}
+    if data.get("stop"):
+        _feat_state["stop"] = True
+        return jsonify(ok=True, stopping=True)
+    if _feat_state.get("running"):
+        return jsonify(ok=True, running=True)
+    threads = min(max(int(data.get("threads") or 4), 1), 8)
+    limit = min(max(int(data.get("limit") or 0), 0), 200000)
+    threading.Thread(target=features_worker, args=(threads, limit), daemon=True).start()
+    return jsonify(ok=True, started=True)
+
+
+@app.route("/api/features/similar")
+def api_features_similar():
+    """找相似图：128 位（aHash+dHash）汉明距离 ≤ 阈值的都算，跨目录。"""
+    load_features()
+    iid = request.args.get("id", "")
+    dist = min(max(int(request.args.get("dist") or 10), 0), 40)
+    ref = state["items"].get(iid)
+    f = _feats.get(iid)
+    if not ref or not f or not f.get("a"):
+        return jsonify(ok=False, error="这张图还没算特征，先跑一次特征扫描", items=[], total=0)
+    xa, xd = int(f["a"], 16), int(f["d"], 16)
+    hits = []
+    for oid, g in _feats.items():
+        if oid == iid or not g.get("a"):
+            continue
+        try:
+            d = (int(g["a"], 16) ^ xa).bit_count() + (int(g["d"], 16) ^ xd).bit_count()
+        except Exception:
+            continue
+        if d <= dist:
+            hits.append((d, oid))
+    hits.sort()
+    out = [dict(ref, dist=0)]
+    for d, oid in hits[:299]:
+        o = state["items"].get(oid)
+        if o:
+            out.append(dict(o, dist=d))
+    return jsonify(ok=True, total=len(hits) + 1, dist=dist, items=out)
 
 
 # ---------------------------------------------------------------- 重复文件清理
