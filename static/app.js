@@ -104,6 +104,7 @@ const state = {
   loaded: 0, total: 0, sizeSum: 0,
   filters: { type: "", ext: "", size: "", date: "", time: "mtime",
              tier: "clean", src: "", jmin: 0 },   // 来源分层：默认 clean=不含应用数据
+  viewNaming: false, ops: null,          // 相册命名中 / 最近一次可撤销的操作
   filterCounts: null,       // 联动计数（sizes/dates 分布跟随前置条件）
   filterScope: "所有项目",
   viewDateCounts: null,     // （保留字段，已由 filterCounts 取代）
@@ -254,6 +255,23 @@ function buildSidebar() {
           <span class="ic" style="color:#64d2ff">${I.tag}</span><span>${esc(g.key)}</span>
           <span class="cnt">${g.count.toLocaleString()}</span></div>`));
     }
+
+    // 智能相册：把当前整套筛选存下来，侧栏常驻（"我的库"而不是软件写死的菜单）
+    const views = (state.settings && state.settings.saved_views) || [];
+    parts.push('<div class="sb-title">我的相册</div>');
+    if (state.viewNaming) {
+      parts.push(`<div class="sb-newname">
+        <input id="view-name" placeholder="相册名字，回车保存" spellcheck="false" autocomplete="off">
+        <button class="vbtn" id="view-save" title="保存">✓</button>
+        <button class="vbtn" id="view-cancel" title="取消">✕</button></div>`);
+    } else {
+      parts.push(`<div class="sb-item vadd" id="view-add" title="把当前的来源/垃圾/格式/大小/日期/搜索整套条件存成一个相册">
+        <span class="ic" style="color:#ffd60a">☆</span><span>把当前筛选存成相册</span></div>`);
+    }
+    views.forEach((v) => parts.push(
+      `<div class="sb-item vrow" data-name="${esc(v.name)}" title="点一下套用这个相册">
+        <span class="ic" style="color:#ffd60a">☆</span><span>${esc(v.name)}</span>
+        <span class="cnt vdel" data-name="${esc(v.name)}" title="删除这个相册">✕</span></div>`));
   }
 
   parts.push('<div class="sb-title">工具</div>');
@@ -333,6 +351,57 @@ function buildSidebar() {
   const frow = sb.querySelector("#sb-feat");
   if (frow) frow.addEventListener("click", () => openFeatMenu(frow));
   updateFeatBox();
+
+  // 我的相册
+  const vadd = sb.querySelector("#view-add");
+  if (vadd) vadd.addEventListener("click", () => {
+    state.viewNaming = true;
+    buildSidebar();
+    const inp = $("#view-name");
+    if (inp) inp.focus();
+  });
+  const vname = sb.querySelector("#view-name");
+  if (vname) {
+    const doSaveView = async () => {
+      const name = vname.value.trim();
+      if (!name) return toast("先给相册起个名字");
+      try {
+        const r = await jpost("/api/views", { action: "save", name, view: currentViewPayload() });
+        state.settings = Object.assign(state.settings || {}, { saved_views: r.views || [] });
+        state.viewNaming = false;
+        toast("已存为相册：" + name);
+        buildSidebar();
+      } catch (ex) {
+        toast("保存失败：" + (ex && ex.message || ex));
+      }
+    };
+    vname.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") doSaveView();
+      if (e.key === "Escape") { state.viewNaming = false; buildSidebar(); }
+    });
+    const vs = sb.querySelector("#view-save");
+    if (vs) vs.addEventListener("click", doSaveView);
+    const vc = sb.querySelector("#view-cancel");
+    if (vc) vc.addEventListener("click", () => { state.viewNaming = false; buildSidebar(); });
+  }
+  sb.querySelectorAll(".vrow").forEach((el) => el.addEventListener("click", (e) => {
+    if (e.target.classList.contains("vdel")) return;
+    const v = ((state.settings && state.settings.saved_views) || [])
+      .find((x) => x.name === el.dataset.name);
+    if (v) applyView(v);
+  }));
+  sb.querySelectorAll(".vdel").forEach((el) => el.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    if (!confirm(`删除相册「${el.dataset.name}」？\n（只删这个视图，不动任何文件）`)) return;
+    try {
+      const r = await jpost("/api/views", { action: "delete", name: el.dataset.name });
+      state.settings = Object.assign(state.settings || {}, { saved_views: r.views || [] });
+      toast("已删除相册");
+      buildSidebar();
+    } catch (ex) {
+      toast("删除失败：" + (ex && ex.message || ex));
+    }
+  }));
   const ft = sb.querySelector("#f-time");
   if (ft) {
     ft.value = state.filters.time || "mtime";
@@ -1083,6 +1152,8 @@ async function doDelete() {
 function refreshAfterChange() {
   buildSidebar();
   load();
+  _opsLast = 0;
+  pollOps();
 }
 
 /* ---------------- Quick Look ---------------- */
@@ -2185,6 +2256,7 @@ function renderChips() {
   const box = $("#chips");
   if (!box) return;
   const f = state.filters;
+  const ops = state.ops || {};
   const chips = [];
   if (f.tier === "clean") chips.push(["不含应用数据", "tier"]);
   else if (f.tier === "mine") chips.push(["仅我的素材", "tier"]);
@@ -2204,6 +2276,9 @@ function renderChips() {
     + '<span class="chip preset" data-preset="mine">只看我的素材</span>'
     + '<span class="chip preset" data-preset="junk">垃圾雷达</span>'
     + '<span class="chip preset" data-preset="app">只看应用数据</span>'
+    + (ops.can_undo
+      ? `<span class="chip undo" data-undo="1" title="把上一步文件操作退回去">↶ 撤销：${esc(ops.last.label || ops.last.kind)}</span>`
+      : '')
     + '<span class="chip mark" id="chip-mark" title="收录白名单：手动指定这个目录属于哪一层">⋯ 标记</span>';
 }
 
@@ -2230,6 +2305,7 @@ function bindChips() {
       if (v === "app") Object.assign(state.filters, { tier: "app", src: "", jmin: 0 });
       return navigate({ mode: "filtered", label: p.textContent.trim() });
     }
+    if (e.target.closest(".chip.undo")) return undoLastOp();
     if (e.target.closest(".chip.mark")) return openMarkMenu(e.target.closest(".chip.mark"));
   });
 }
@@ -2320,6 +2396,58 @@ function openFeatMenu(btn) {
     setTimeout(pollFeatures, 600);
   });
 }
+
+/* 智能相册：把当前整套筛选条件存下来 / 套回去 */
+function currentViewPayload() {
+  return {
+    label: state.view.label || "",
+    filters: JSON.parse(JSON.stringify(state.filters)),
+    q: state.q || "",
+    sort: state.sort, order: state.order,
+  };
+}
+
+function applyView(v) {
+  const d = v.view || {};
+  state.filters = Object.assign(
+    { type: "", ext: "", size: "", date: "", time: "mtime", tier: "clean", src: "", jmin: 0 },
+    d.filters || {});
+  state.q = d.q || "";
+  const si = $("#search");
+  if (si) si.value = state.q;
+  if (d.sort) state.sort = d.sort;
+  if (d.order) state.order = d.order;
+  state.viewNaming = false;
+  navigate({ mode: "filtered", label: v.name });
+  toast("已套用相册：" + v.name);
+}
+
+/* 操作撤销：移动/重命名搬回原位，复制把副本送进回收站 */
+async function pollOps() {
+  try {
+    state.ops = await api("/api/ops");
+    renderChips();
+  } catch (e) {}
+}
+
+async function undoLastOp() {
+  const ops = state.ops || {};
+  if (!ops.can_undo) return toast("没有可撤销的操作");
+  const last = ops.last || {};
+  const what = last.kind === "copy" ? "把刚才复制的副本送进回收站" : "把刚才的改动搬回原位";
+  if (!confirm(`撤销上一步「${last.label || last.kind}」（${last.count || 0} 项）？\n会${what}。`)) return;
+  try {
+    const r = await jpost("/api/ops/undo", {});
+    toast(`已撤销 ${r.done} 项` + ((r.errors || []).length ? `，${r.errors.length} 项失败` : ""));
+    refreshAfterChange();
+    _opsLast = 0;
+    pollOps();
+  } catch (ex) {
+    toast("撤销失败：" + (ex && ex.message || ex));
+  }
+}
+
+let _opsLast = 0;
 
 function updateStatusbar() {
   renderChips();
@@ -2476,6 +2604,7 @@ function bindGlobal() {
   $("#btn-chat").addEventListener("click", () => toggleChat());
   bindChips();
   pollFeatures();
+  pollOps();
   $("#chat-close").addEventListener("click", () => toggleChat(false));
   $("#chat-msgs").addEventListener("click", (e) => {
     const rv = e.target.closest("[data-reveal]");

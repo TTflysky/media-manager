@@ -148,6 +148,7 @@ _settings = {
            "chat_path": "/v1/chat/completions", "models_path": "/v1/models"},
     # 收录白名单：手动覆盖来源分层（目录 -> mine/app/other）与"永不判垃圾"目录
     "source_overrides": {}, "junk_keep": [],
+    "saved_views": [],                     # 智能相册：保存下来的筛选视图
 }
 
 
@@ -1771,6 +1772,7 @@ def api_transfer():
     if not target or not os.path.isdir(target):
         return jsonify(ok=False, error="目标文件夹不存在"), 400
     done, errors = 0, []
+    pairs = []                      # 供撤销使用：[[原路径, 新路径], ...]
     for p in paths:
         if not os.path.isfile(p):
             errors.append("文件不存在或已被移动")
@@ -1788,6 +1790,7 @@ def api_transfer():
                         state["items"][new["id"]] = new
             else:
                 shutil.copy2(p, dst)
+            pairs.append([p, dst])
             done += 1
         except Exception as ex:
             errors.append("%s: %s" % (name, ex))
@@ -1796,6 +1799,7 @@ def api_transfer():
         clipboard["action"] = None
         clipboard["paths"] = []
     save_index()
+    log_op(action, pairs, label=("移动到 " if action == "move" else "复制到 ") + target)
     return jsonify(ok=True, done=done, errors=errors)
 
 
@@ -1998,6 +2002,7 @@ def api_rename():
         return jsonify(ok=False, error="同名文件已存在"), 400
     try:
         os.rename(p, dst)
+        log_op("rename", [[p, dst]], label="重命名 " + new_name)
     except OSError as ex:
         return jsonify(ok=False, error=str(ex)), 400
     with LOCK:
@@ -2482,6 +2487,159 @@ def api_features_similar():
     return jsonify(ok=True, total=len(hits) + 1, dist=dist, items=out)
 
 
+# ---------------------------------------------------------------- 智能相册 & 操作撤销
+
+# 智能相册：把「当前筛选」整套存下来（来源分层/来源标签/垃圾分/格式/大小/日期/搜索/排序），
+# 存进 settings.json，侧栏常驻。这才是"我的库"，而不是软件写死的菜单。
+SAVED_VIEWS_KEY = "saved_views"
+
+# 操作日志：所有可逆的文件操作都记一笔（移动/复制/重命名），支持撤销上一步。
+# 删除不在其中 —— 删除进的是系统回收站，由用户在回收站里还原。
+OPS_FILE = os.path.join(DATA_DIR, "ops.json")
+_ops = []
+_ops_loaded = False
+MAX_OPS = 50
+
+
+def load_ops():
+    global _ops, _ops_loaded
+    if _ops_loaded:
+        return _ops
+    try:
+        with open(OPS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        _ops = d if isinstance(d, list) else []
+    except Exception:
+        _ops = []
+    _ops_loaded = True
+    return _ops
+
+
+def save_ops():
+    tmp = OPS_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_ops[:MAX_OPS], f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, OPS_FILE)
+    except OSError:
+        pass
+
+
+def log_op(kind, pairs, label=""):
+    """记一次可撤销的操作。pairs = [[原路径, 新路径], ...]"""
+    pairs = [[a, b] for a, b in (pairs or []) if a and b]
+    if not pairs:
+        return
+    load_ops()
+    _ops.insert(0, {"ts": time.time(), "kind": kind, "label": label or kind,
+                    "count": len(pairs), "pairs": pairs, "undone": False})
+    del _ops[MAX_OPS:]
+    save_ops()
+
+
+def _move_back(pairs):
+    """按 [[原, 新]] 反向搬回去（撤销移动/重命名共用）。"""
+    done, errs = 0, []
+    for src, dst in pairs:
+        if not os.path.exists(dst):
+            errs.append("%s 已不在原位" % os.path.basename(dst))
+            continue
+        if os.path.exists(src):
+            # 原位置被别的文件占了：换个不冲突的名字放回去，别覆盖
+            src = unique_path(src)
+        try:
+            os.makedirs(os.path.dirname(src), exist_ok=True)
+            shutil.move(dst, src)
+            with LOCK:
+                state["items"].pop(item_id(dst), None)
+            it = make_item(os.path.dirname(src), os.path.basename(src), os.stat(src))
+            if it:
+                with LOCK:
+                    state["items"][it["id"]] = it
+            done += 1
+        except OSError as ex:
+            errs.append("%s: %s" % (os.path.basename(dst), ex))
+    save_index()
+    return done, errs
+
+
+@app.route("/api/views", methods=["GET", "POST"])
+def api_views():
+    """智能相册：GET 列表；POST 保存/删除。"""
+    if request.method == "POST":
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "save").strip().lower()
+        name = safe_name(data.get("name") or "", "").strip()
+        views = list(_settings.get(SAVED_VIEWS_KEY) or [])
+        if action == "delete":
+            if not name:
+                return jsonify(ok=False, error="缺少相册名"), 400
+            _settings[SAVED_VIEWS_KEY] = [v for v in views if v.get("name") != name]
+            save_settings()
+            return jsonify(ok=True, views=_settings[SAVED_VIEWS_KEY])
+        view = data.get("view")
+        if not name:
+            return jsonify(ok=False, error="请给这个相册起个名字"), 400
+        if not isinstance(view, dict):
+            return jsonify(ok=False, error="view 内容不对"), 400
+        rec = {"name": name[:40], "view": view, "ts": time.time()}
+        views = [v for v in views if v.get("name") != rec["name"]]
+        views.insert(0, rec)
+        _settings[SAVED_VIEWS_KEY] = views[:60]
+        save_settings()
+        return jsonify(ok=True, views=_settings[SAVED_VIEWS_KEY])
+    return jsonify(views=_settings.get(SAVED_VIEWS_KEY) or [])
+
+
+@app.route("/api/ops")
+def api_ops():
+    load_ops()
+    last = _ops[0] if _ops else None
+    return jsonify(
+        can_undo=bool(last and not last.get("undone")),
+        last=({"kind": last["kind"], "label": last.get("label", ""),
+               "count": last.get("count", 0), "ts": last.get("ts", 0),
+               "undone": bool(last.get("undone"))} if last else None),
+        ops=[{"ts": o.get("ts", 0), "kind": o.get("kind"), "label": o.get("label", ""),
+              "count": o.get("count", 0), "undone": bool(o.get("undone"))}
+             for o in _ops[:20]])
+
+
+@app.route("/api/ops/undo", methods=["POST"])
+def api_ops_undo():
+    """撤销上一步：移动/重命名搬回原位；复制把副本送进回收站。"""
+    load_ops()
+    if not _ops:
+        return jsonify(ok=False, error="没有可撤销的操作"), 400
+    op = _ops[0]
+    if op.get("undone"):
+        return jsonify(ok=False, error="上一步已经撤销过了"), 400
+    kind = op.get("kind") or "move"
+    pairs = op.get("pairs") or []
+    if kind in ("move", "rename"):
+        done, errs = _move_back(pairs)
+    elif kind == "copy":
+        if not send2trash:
+            return jsonify(ok=False, error="缺少 send2trash，无法撤销复制"), 400
+        done, errs = 0, []
+        for _src, dst in pairs:
+            try:
+                if os.path.exists(dst):
+                    send2trash(dst)
+                    with LOCK:
+                        state["items"].pop(item_id(dst), None)
+                    done += 1
+            except Exception as ex:
+                errs.append("%s: %s" % (os.path.basename(dst), ex))
+        save_index()
+    else:
+        return jsonify(ok=False, error="这类操作不支持撤销：%s" % kind), 400
+    op["undone"] = True
+    save_ops()
+    bust_caches()
+    return jsonify(ok=True, undone=kind, done=done, errors=errs[:20])
+
+
 # ---------------------------------------------------------------- 重复文件清理
 
 dup_state = {"running": False, "done": 0, "total": 0, "phase": "",
@@ -2758,6 +2916,7 @@ def _exec_tool(name, args):
         if not target or not os.path.isdir(target):
             return "目标文件夹不存在: " + target
         done, errs = [], []
+        ai_pairs = []
         for p in paths:
             if not os.path.isfile(p):
                 errs.append(p)
@@ -2772,8 +2931,10 @@ def _exec_tool(name, args):
                     with LOCK:
                         state["items"][item["id"]] = item
                 done.append(os.path.basename(dst))
+                ai_pairs.append([p, dst])
             except OSError as ex:
                 errs.append("%s(%s)" % (p, ex))
+        log_op("move", ai_pairs, label="AI 移动到 " + target)
         save_index()
         return "已移动 %d 个到 %s%s" % (len(done), target,
                                         ("；失败: " + "; ".join(errs)) if errs else "")
