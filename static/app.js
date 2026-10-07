@@ -313,10 +313,13 @@ function renderMixChart() {
 }
 
 function bindMixToggle() {
-  const b = $("#mix-bar"), p = $("#mix-pie");
-  if (!b) return;
-  b.addEventListener("click", () => { mixMode = "bar"; localStorage.setItem("mh-mix", "bar"); renderMixChart(); });
-  p.addEventListener("click", () => { mixMode = "pie"; localStorage.setItem("mh-mix", "pie"); renderMixChart(); });
+  // 侧栏会被 buildSidebar 反复重建，改用 document 级委托，永不失效
+  if (bindMixToggle._done) return;
+  bindMixToggle._done = true;
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("#mix-bar")) { mixMode = "bar"; localStorage.setItem("mh-mix", "bar"); renderMixChart(); }
+    else if (e.target.closest("#mix-pie")) { mixMode = "pie"; localStorage.setItem("mh-mix", "pie"); renderMixChart(); }
+  });
 }
 
 function updateScanbox() {
@@ -1054,8 +1057,10 @@ function impPathPreview() {
   const drv = $("#im-drive").value || (state.settings && state.settings.library_drive) || "C";
   const lib = $("#im-lib").value.trim() || "资料库";
   const cat = $("#im-category").value.trim() || "未分类";
-  const sub = $("#im-bydate").checked ? "\\" + new Date().toISOString().slice(0, 7) : "";
-  return `${auto ? "(自动) " : ""}${drv}:\\${lib}${sub}\\${cat}\\`;
+  const d = new Date();
+  const day = d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
+  const sub = $("#im-bydate").checked ? "\\" + (d.getFullYear() + "-" + (d.getMonth() + 1)) : "";
+  return `${auto ? "(自动) " : ""}${drv}:\\${lib}${sub}\\${day} ${cat}\\`;
 }
 
 function updateImpPath() {
