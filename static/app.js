@@ -372,7 +372,7 @@ function updateBtns() {
 }
 
 /* ---------------- 视图加载 ---------------- */
-const PAGE = 400;
+const PAGE = 120;
 
 function highlightSidebar() {
   const v = state.view;
@@ -422,13 +422,7 @@ async function load() {
   $("#empty").classList.add("hidden");
   $("#sentinel").classList.add("hidden");
   showEmpty("加载中…", true);
-  // 3 秒未返回给出明确提示（后端正常时远快于此）
-  clearTimeout(load._hintTimer);
-  load._hintTimer = setTimeout(() => {
-    const el = $("#empty p");
-    if (el && !$("#empty").classList.contains("hidden"))
-      el.textContent = "仍在加载（服务繁忙时会稍慢，通常几秒内恢复）…";
-  }, 3000);
+  // 3 秒未返回才提示（后端正常远快于此）；成功渲染时会 clearTimeout（见 hideEmpty）
 
   try {
     if (v.mode === "home") return await loadHome();
@@ -440,10 +434,26 @@ async function load() {
   }
 }
 
+function hideEmpty() {
+  clearTimeout(load._hintTimer);
+  $("#empty").classList.add("hidden");
+}
+
 function showEmpty(text, spin = false) {
   const el = $("#empty");
+  const wasHidden = el.classList.contains("hidden");
   el.classList.remove("hidden");
   el.innerHTML = `${I.photo}<p>${esc(text)}${spin ? " …" : ""}</p>`;
+  if (spin && wasHidden) {
+    // 只有新发起的加载才计时提示
+    clearTimeout(load._hintTimer);
+    load._hintTimer = setTimeout(() => {
+      if (!$("#empty").classList.contains("hidden"))
+        el.innerHTML = `${I.photo}<p>仍在加载（服务繁忙时会稍慢，通常几秒内恢复）…</p>`;
+    }, 3000);
+  } else {
+    clearTimeout(load._hintTimer);
+  }
 }
 
 function updateHeader() {
@@ -518,6 +528,7 @@ async function loadHome() {
       <div class="strip-row">${cards}</div>
     </div>`;
   }).join("");
+  hideEmpty();
   $("#homeview").innerHTML = html || "";
   $("#homeview").classList.remove("hidden");
   bindPool();
@@ -580,11 +591,31 @@ async function loadItems(v, offset) {
   if (!state.total) showEmpty(state.q ? `没有匹配 “${state.q}” 的结果` : "这里还没有内容");
 }
 
+// 缩略图加载队列：并发 6（与浏览器同域名连接上限一致），避免把连接池占满导致
+// 后续 API 请求（翻页/筛选）排队等待，页面出现"仍在加载"假死
+const thumbQueue = { q: [], running: 0, MAX: 6 };
+function enqueueThumb(img) {
+  thumbQueue.q.push(img);
+  pumpThumbs();
+}
+function pumpThumbs() {
+  while (thumbQueue.running < thumbQueue.MAX && thumbQueue.q.length) {
+    const img = thumbQueue.q.shift();
+    if (!img || !img.isConnected) { continue; }
+    thumbQueue.running++;
+    const done = () => { thumbQueue.running--; pumpThumbs(); };
+    img.addEventListener("load", done, { once: true });
+    img.addEventListener("error", done, { once: true });
+    img.src = img.dataset.src;
+  }
+}
+
 function renderMedia(items) {
   const grid = $("#grid"), list = $("#listview");
   items.forEach((it) => { state.idMap[it.id] = it; });
-  $("#empty").classList.add("hidden");
+  hideEmpty();
   grid.classList.remove("hidden");
+  // 先渲染卡片骨架（缩略图占位），图片本体交给限流队列 → 页面立刻可交互
   if (state.layout === "grid") {
     grid.innerHTML = items.map((it, i) => mediaCard(it, i)).join("");
   } else {
@@ -592,6 +623,7 @@ function renderMedia(items) {
     list.innerHTML = listHead() + items.map((it, i) => listRow(it, i)).join("");
   }
   bindMediaEvents();
+  grid.querySelectorAll("img[data-src]").forEach(enqueueThumb);
 }
 
 function appendMedia(items) {
@@ -603,13 +635,14 @@ function appendMedia(items) {
     $("#listview").insertAdjacentHTML("beforeend", items.map((it, i) => listRow(it, base + i)).join(""));
   }
   bindMediaEvents();
+  $("#grid").querySelectorAll("img[data-src]").forEach(enqueueThumb);
 }
 
 function mediaCard(it, idx, small = false) {
   const cls = small ? "scard" : "card";
   return `<div class="${cls}" data-id="${it.id}" data-idx="${idx}" draggable="true">
     <div class="thumb">
-      <img loading="lazy" src="/api/thumb?path=${encodeURIComponent(it.path)}" alt="" onerror="this.parentElement.classList.add('nothumb')">
+      <img data-src="/api/thumb?path=${encodeURIComponent(it.path)}" alt="" onerror="this.parentElement.classList.add('nothumb')">
       <div class="fallback">${I[it.type === "image" ? "photo" : "film"]}<span class="ext">${esc((it.ext || "").toUpperCase())}</span></div>
       ${it.type === "video" ? `<div class="play"><i>${I.play}</i></div>` : ""}
     </div>
@@ -651,7 +684,7 @@ async function loadFolder(path, retry = 0) {
 }
 
 function renderFolder(data) {
-  $("#empty").classList.add("hidden");
+  hideEmpty();
   $("#pathbar").classList.remove("hidden");
   const crumbs = data.crumbs.map((c, i) =>
     `<span class="crumb ${i === data.crumbs.length - 1 ? "last" : ""}" data-path="${esc(c.path)}">${esc(c.name)}</span>`
@@ -1267,7 +1300,7 @@ function dupItemHTML(it, gi, i, keep) {
   return `<div class="dupitem ${keep ? "keep" : ""}" data-gi="${gi}" data-i="${i}" title="${esc(it.path)}">
     <span class="keepmark">${keep ? "保留" : ""}</span>
     <div class="thumb">
-      <img loading="lazy" src="/api/thumb?path=${encodeURIComponent(it.path)}" alt="" onerror="this.parentElement.classList.add('nothumb')">
+      <img data-src="/api/thumb?path=${encodeURIComponent(it.path)}" alt="" onerror="this.parentElement.classList.add('nothumb')">
       <div class="fallback">${I[it.type === "image" ? "photo" : "film"]}<span class="ext">${esc((it.ext || "").toUpperCase())}</span></div>
       ${it.type === "video" ? `<div class="play"><i>${I.play}</i></div>` : ""}
     </div>
