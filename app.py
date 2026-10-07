@@ -1900,7 +1900,8 @@ AI_ASSISTANT_SYSTEM = (
     "帮用户查找、整理、回答关于本机媒体文件的问题。"
     "\n\n可用电脑操作工具（需要执行操作时，只回复一行 JSON，不要附加其他文字）：\n"
     '{"tool":"search_files","args":{"q":"文件名关键词(可空)","type":"all/image/video","limit":20,'
-    '"since_days":1,"min_size_mb":50}}  搜索。since_days=只看最近N天创建的；min_size_mb=只看大于N MB的；'
+    '"since_days":1,"min_size_mb":50,"in_path":"限定目录前缀(可空)"}}  搜索。'
+    "since_days=只看最近N天内修改的；min_size_mb=只看大于N MB的；in_path=只看该目录下的；"
     "默认自动排除缓存/临时目录\n"
     '{"tool":"list_dirs","args":{"path":"目录"}}  列出某目录下的子文件夹及各自的媒体数量，用于探索目录结构\n'
     '{"tool":"edit_drafts","args":{}}  探测剪映/达芬奇的草稿（哪些视频被剪辑过）\n'
@@ -1914,7 +1915,7 @@ AI_ASSISTANT_SYSTEM = (
     "1. 用户提到时间（今天/最近/上周）→ 必须带 since_days（今天=1、最近7天=7）；\n"
     "2. 用户提到素材/视频类型 → 设置 type；素材类文件通常很大 → 配合 min_size_mb（航拍/相机素材建议 50 以上）；\n"
     "3. 不要凭空猜测文件名关键词去硬搜；先按时间/大小/类型缩小范围，结果为空就放宽条件；\n"
-    "4. 需要了解用户的目录结构时用 list_dirs 逐层探索（比如从盘根开始），找到与描述吻合的文件夹再深入；\n"
+    "4. 找文件优先用 search_files（可加 in_path 限定目录范围）；list_dirs 只在需要确认某个目录内容时用，最多 1-2 次，不要一层层翻目录；\n"
     "5. 拿到结果后用简洁中文总结（数量、大小、位置），引用文件时给出完整路径；\n"
     "6. 用户问\"剪过的视频\"、\"剪辑过的素材\"、\"剪映/达芬奇项目\" → 先调 edit_drafts 拿草稿列表，"
     "再按草稿名和时间匹配媒体库文件；剪映草稿内容已加密，不要尝试读取草稿内部，只用草稿名和时间。"
@@ -1950,6 +1951,7 @@ def _exec_tool(name, args):
         q = str(args.get("q") or "").strip().lower()
         typ = args.get("type") or "all"
         limit = min(int(args.get("limit") or 20), 50)
+        in_path = str(args.get("in_path") or "").strip().lower()   # 限定目录范围
         since_days = args.get("since_days")
         min_mb = args.get("min_size_mb")
         inc_cache = bool(args.get("include_cache"))
@@ -1968,7 +1970,7 @@ def _exec_tool(name, args):
                 continue
             if q and q not in i["name"].lower():
                 continue
-            if since_cut is not None and (i.get("ctime") or 0) < since_cut:
+            if since_cut is not None and (i.get("mtime") or 0) < since_cut:
                 continue
             if min_bytes is not None and i["size"] < min_bytes:
                 continue
@@ -1976,14 +1978,16 @@ def _exec_tool(name, args):
                 pl = i["path"].lower()
                 if any(k in pl for k in CACHE_HINTS):
                     continue
+            if in_path and in_path not in i["path"].lower():
+                continue
             hits.append(i)
         if not hits:
             return "没有找到匹配的文件（可尝试放宽 since_days / min_size_mb / q 条件，或用 list_dirs 探索目录）"
         if q:
-            hits.sort(key=lambda x: (x["name"].lower().find(q), -(x.get("ctime") or 0)))
+            hits.sort(key=lambda x: (x["name"].lower().find(q), -(x.get("mtime") or 0)))
         else:
-            hits.sort(key=lambda x: -(x.get("ctime") or 0))
-        return "找到 %d 个（显示前 %d 个，格式：名称 | 大小 | 路径）：\n%s" % (
+            hits.sort(key=lambda x: -(x.get("mtime") or 0))
+        return "找到 %d 个（显示前 %d 个，格式：名称 | 大小 | 修改时间 | 路径）：\n%s" % (
             len(hits), min(limit, len(hits)), _tool_lines(hits[:limit]))
     if name == "list_dirs":
         p = args.get("path") or ""
@@ -2202,7 +2206,8 @@ def api_ai_agent():
         system += "\n\n用户当前正在浏览：" + ctx
     msgs = [{"role": "system", "content": system}] + history[-24:]
     steps, reply = [], ""
-    for _ in range(5):
+    _seen_calls = {}                       # 重复调用检测（模型绕圈时保护）
+    for _round in range(50):               # 50 步纯保险丝，正常查询远用不到
         try:
             content = _ai_chat_messages(cfg, msgs)
         except Exception as ex:
@@ -2216,14 +2221,19 @@ def api_ai_agent():
         if not action:
             reply = content.strip()
             break
+        # 同一工具+同样的参数连续出现 3 次 → 判定绕圈，停止避免空转
+        _sig = json.dumps(action, ensure_ascii=False, sort_keys=True)
+        _seen_calls[_sig] = _seen_calls.get(_sig, 0) + 1
+        if _seen_calls[_sig] >= 3:
+            reply = "已拿到当前可查到的信息，先汇总给你（避免重复查询）：" if steps else \
+                "没找到匹配结果，换个描述我再试"
+            break
         result = _exec_tool(action.get("tool"), action.get("args"))
         steps.append({"tool": action.get("tool"), "args": action.get("args"),
                       "summary": result[:300]})
         msgs.append({"role": "assistant", "content": json.dumps(action, ensure_ascii=False)})
         msgs.append({"role": "user", "content": "工具执行结果：\n" + result +
                      "\n\n请继续（如已有足够信息请直接回答用户）。"})
-    else:
-        reply = "（已达单次操作步数上限，请继续提问）"
     return jsonify(ok=True, reply=reply or "（无回复）", steps=steps)
 
 
