@@ -81,6 +81,7 @@ const state = {
   flat: [],            // 当前视图内的媒体文件（用于预览导航 / 范围选择）
   idMap: {},           // id -> item（跨视图的选中项解析）
   loaded: 0, total: 0, sizeSum: 0,
+  filters: { type: "", size: "", date: "" },   // 侧栏组合筛选（AND）
   q: "", sort: "date", order: "desc", layout: "grid",
   scanning: false, overview: null, foldersPayload: null,
 };
@@ -135,27 +136,15 @@ function buildSidebar() {
   }
 
   if (ov) {
-  parts.push('<div class="sb-title">按类型</div>');
-  const ticon = (t) => (t === "image" ? "photo" : "film");
-  const tcolor = (t) => (t === "image" ? "#0a84ff" : "#af52de");
-  // 只列主流格式类型；ICO 等杂项格式归入"其他格式"下沉区
-  const mainTypes = (ov.types || []).filter((g) =>
-    MAINSTREAM_EXTS.has((g.key || "").toLowerCase()));
-  mainTypes.slice(0, 12).forEach((g) =>
-    parts.push(item({ mode: "type", key: g.key, label: g.key, icon: ticon(g.type), color: tcolor(g.type) }, g.count.toLocaleString())));
-  if (ov.other_count)
-    parts.push(item({ mode: "others", label: "其他格式", icon: "stack", color: "#8e8e93" },
-      ov.other_count.toLocaleString()));
-  if (mainTypes.length > 12)
-    parts.push(`<div class="sb-item" style="color:var(--text3)">…共 ${mainTypes.length} 种格式</div>`);
-
-    parts.push('<div class="sb-title">按大小</div>');
-    ov.sizes.forEach((g, i) =>
-      parts.push(item({ mode: "size", key: g.key, label: g.label, icon: "stack", color: ["#30d158", "#64d2ff", "#ffd60a", "#ff9f0a", "#ff453a"][i] || "#8e8e93" }, g.count.toLocaleString())));
-
-    parts.push('<div class="sb-title">按日期</div>');
-    ov.dates.slice(0, 10).forEach((g) =>
-      parts.push(item({ mode: "date", key: g.key, label: g.label, icon: "stack", color: "#ff375f" }, g.count.toLocaleString())));
+    // 筛选板块：类型/大小/日期三条件 AND 组合（比平铺更精细，也省侧栏空间）
+    const f = state.filters;
+    const opt = (v, label, n) => `<option value="${esc(v)}">${esc(label)}${n != null ? " (" + n.toLocaleString() + ")" : ""}</option>`;
+    parts.push('<div class="sb-title">筛选</div>');
+    parts.push(`<div class="sb-filters">
+      <select id="f-type"><option value="">全部类型</option>${ov.types.map((g) => opt(g.key, g.key, g.count)).join("")}</select>
+      <select id="f-size"><option value="">全部大小</option>${ov.sizes.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
+      <select id="f-date"><option value="">全部日期</option>${ov.dates.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
+    </div>`);
   }
 
   parts.push('<div class="sb-title">工具</div>');
@@ -181,6 +170,20 @@ function buildSidebar() {
       <button id="btn-rescan">重新扫描所有磁盘</button>
     </div>`);
   sb.innerHTML = parts.join("");
+
+  // 组合筛选下拉
+  const bindF = (id, key) => {
+    const el = sb.querySelector(id);
+    if (!el) return;
+    el.value = state.filters[key] || "";
+    el.addEventListener("change", () => {
+      state.filters[key] = el.value;
+      navigate({ mode: "filtered", label: "筛选结果" });
+    });
+  };
+  bindF("#f-type", "type");
+  bindF("#f-size", "size");
+  bindF("#f-date", "date");
 
   sb.querySelectorAll(".sb-item").forEach((el) =>
     bindDropTarget(el, () => el.dataset.path || ""));
@@ -376,8 +379,10 @@ const VIEWMAP = { photos: "image", videos: "video", tag: "tag", others: "all_oth
 async function loadItems(v, offset) {
   const vm = VIEWMAP[v.mode] || v.mode;
   const others = v.mode === "others" ? "&others=1" : "";
+  const f = state.filters;
+  const combo = `&ftype=${encodeURIComponent(f.type || "")}&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}`;
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
-  const data = await api(`/api/items?view=${vm === "all_others" ? "all" : vm}&key=${encodeURIComponent(v.key || "")}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${extra}`);
+  const data = await api(`/api/items?view=${vm === "all_others" ? "all" : vm}&key=${encodeURIComponent(v.key || "")}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${combo}${extra}`);
   state.total = data.total; state.sizeSum = data.size_sum;
   if (offset === 0) {
     state.flat = data.items;
@@ -1266,7 +1271,7 @@ async function aiSuggest() {
 }
 
 /* ---------------- AI 助手对话 ---------------- */
-const chat = { msgs: [], busy: false, perm: "ro", think: "off" };
+const chat = { msgs: [], busy: false, think: "off" };
 
 function showChatMenu(btn, items, onPick) {
   const menu = $("#chat-menu");
@@ -1284,11 +1289,6 @@ function showChatMenu(btn, items, onPick) {
 }
 
 function updateChatIcons() {
-  const permBtn = $("#chat-perm");
-  const rw = chat.perm === "rw";
-  permBtn.innerHTML = I.shield;
-  permBtn.classList.toggle("on", rw);
-  permBtn.title = "权限：" + (rw ? "完全访问（可移动/删除）" : "只读模式");
   const thinkBtn = $("#chat-think");
   const thinkName = { off: "关", on: "开", deep: "深" }[chat.think] || "关";
   thinkBtn.innerHTML = I.bulb;
@@ -1364,12 +1364,11 @@ async function chatSend() {
   chat.busy = true;
   setChatBusy(true);
   const typing = chatAppend("typing", "正在思考…");
-  const toolsOn = chat.perm === "rw";
   try {
     const r = await jpost("/api/ai/agent", {
       messages: chat.msgs.slice(-16),
       thinking: chat.think,
-      allow_tools: toolsOn,
+      allow_tools: true,          // 完全访问为唯一模式（按用户要求去除只读）
       context: chatContext(),
     });
     typing.remove();
@@ -1606,19 +1605,6 @@ function bindGlobal() {
   });
   $("#chat-clear").addEventListener("click", chatClear);
   $("#chat-attach").addEventListener("click", () => $("#import-input").click());
-  $("#chat-perm").addEventListener("click", (e) => {
-    e.stopPropagation();
-    showChatMenu(e.currentTarget, [
-      { v: "ro", label: "🔒 只读模式", check: chat.perm === "ro" },
-      { v: "rw", label: "🛡 完全访问（可移动/删除）", check: chat.perm === "rw" },
-    ], (v) => {
-      if (v === chat.perm) return;
-      if (v === "rw" && !confirm("完全访问模式下，AI 可以直接执行：搜索、资源管理器定位、移动、删除（进回收站）。\n确定开启吗？")) return;
-      chat.perm = v;
-      updateChatIcons();
-      toast(v === "rw" ? "已开启完全访问，AI 可执行电脑操作" : "已切回只读模式");
-    });
-  });
   $("#chat-think").addEventListener("click", (e) => {
     e.stopPropagation();
     showChatMenu(e.currentTarget, [
@@ -1709,9 +1695,9 @@ function bindGlobal() {
       return clearSel();
     }
     if (e.key === "F2" && state.sel.size === 1) { e.preventDefault(); openRename(); }
-    if (e.target.tagName === "INPUT") {
-      if (e.key === "Enter") $("#search").blur();
-      return;
+    if (e.target.closest("input,textarea")) {
+      if (e.target.id === "search" && e.key === "Enter") e.target.blur();
+      return;                      // 输入框内不打断输入（聊天框/搜索框的 Ctrl+C/V 属正常编辑）
     }
     const ctrl = e.ctrlKey || e.metaKey;
     if (ql.open) {

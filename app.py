@@ -906,14 +906,24 @@ def api_items():
     order = request.args.get("order", "desc")
     # 其他格式（ico/dng/mts…）默认下沉：仅当显式查看该类型、搜索或"其他格式"视图时出现
     others = request.args.get("others", "")           # ""=默认下沉, "1"=只看其他格式
+    ftype = request.args.get("ftype", "")
+    fsize = request.args.get("fsize", "")
+    fdate = request.args.get("fdate", "")
     limit = min(int(request.args.get("limit", 400) or 400), 1000)
     offset = max(int(request.args.get("offset", 0) or 0), 0)
     out = get_sorted(view, key, q, sort, order)
     if view == "all":
         if others == "1":
             out = [i for i in out if not is_mainstream(i)]
-        elif not q and view == "all":
+        elif not q:
             out = [i for i in out if is_mainstream(i)]
+    # 组合筛选（AND）：类型 + 大小 + 日期
+    if ftype:
+        out = [i for i in out if i["ext"].upper() == ftype.upper()]
+    if fsize:
+        out = [i for i in out if size_bucket(i)[0] == fsize]
+    if fdate:
+        out = [i for i in out if dbucket(i)[0] == fdate]
     page = out[offset:offset + limit]
     return jsonify(total=len(out), size_sum=sum(x["size"] for x in out),
                    items=page)
