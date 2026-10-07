@@ -38,21 +38,73 @@ macOS Finder 风格的本地图片 / 视频资料管理器。自动扫描所有�
 
 ## 下载使用（Windows）
 
-1. 下载发布附件 `MediaHub-v1.2.0-win64.zip`（或按下面"从源码打包"自建），解压到任意目录；
-2. 双击 `MediaHub.exe` —— **独立桌面窗口**（Edge WebView2 渲染，不再依赖浏览器），
-   浏览器自动打开 <http://127.0.0.1:8765>（网页模式仍保留：`set MEDIAHUB_WEB=1`）；
-3. 首次启动选择主盘/次盘即可开始使用。关闭窗口即退出应用；重复双击会自动附加到已开窗口。
+发布包在 [Gitee Releases](https://gitee.com/tang-changxu/media-manager/releases/latest)。
+Gitee 单个附件上限 100MB，所以安装程序被切成两个分卷：
 
-> 视频缩略图依赖 ffmpeg：压缩包已内置；源码运行请将 `ffmpeg.exe`/`ffprobe.exe` 放入 `bin/`
+| 附件 | 说明 |
+| --- | --- |
+| `MediaHub-Setup-<版本>.part1.rar` | 分卷 1 |
+| `MediaHub-Setup-<版本>.part2.rar` | 分卷 2 |
+
+> ⚠️ 这两个 `*.partN.rar` **不是真正的 RAR 压缩包**，而是项目自定义的 `MHPART` 分卷格式。
+> 用 WinRAR / 7-Zip 打不开是正常的 —— 必须用下面的脚本合并还原。
+
+### 方式 A：一键安装（推荐）
+
+把仓库里的 `安装资料管家.bat` 和 `MediaHub-Setup-merge.ps1` 存到同一个目录，**双击 `安装资料管家.bat`**：
+
+| 步骤 | 脚本自动做什么 |
+| --- | --- |
+| 1 | 查 Gitee 最新 Release，下载 `part1` / `part2` 分卷（同目录已有则跳过下载） |
+| 2 | 按 `MHPART` 格式合并还原出 `资料管家-Setup-<版本>.exe` |
+| 3 | 校验文件大小与 SHA256，并检查 PE 头 |
+| 4 | 启动安装程序 |
+
+> 只依赖 Windows 自带的 PowerShell 5.1，不需要装 Python。
+
+也可以手动合并：
+
+```powershell
+# 用本地已经下好的两个分卷
+powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 `
+    -Parts .\MediaHub-Setup-1.3.4.part1.rar,.\MediaHub-Setup-1.3.4.part2.rar
+
+# 指定安装目录（安装器支持 /D 覆盖默认的 %LOCALAPPDATA%\Programs）
+powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 -InstallDir "D:\资料管家"
+
+# 只合并、不运行安装器
+powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 -NoRun
+```
+
+装了 Python 也可以用等价脚本 `MediaHub-Setup-merge.py`（纯标准库）：`python MediaHub-Setup-merge.py --help`
+
+### 方式 B：源码运行
+
+见下面「从源码运行 / 打包」，双击 `启动资料管家.bat` 即可。
+
+### 使用
+
+双击 `资料管家.exe` —— **独立桌面窗口**（Edge WebView2 渲染，不依赖浏览器），
+首次启动要求选择主盘/次盘。关闭窗口即退出应用；重复双击会自动附加到已开窗口。
+网页模式仍保留：`set MEDIAHUB_WEB=1`。
+
+> 校验用：v1.3.4 合并后安装程序为 `158,430,028` 字节，
+> SHA256 = `336C6B43F35755378A443B90240A64971F56929C22546AB9BA729AC0C05D4A8C`。
+
+> 视频缩略图依赖 ffmpeg：安装包已内置；源码运行请将 `ffmpeg.exe`/`ffprobe.exe` 放入 `bin/`
 > （下载地址：<https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.0/ffmpeg-win32-x64>）。
 
 ## 从源码运行 / 打包
 
 ```bash
-pip install -r requirements.txt watchdog
-# 运行（需 Python 3.10+，静态资源在 static/）
-python app.py
+pip install -r requirements.txt        # 需要 Python 3.10+（watchdog 已包含在依赖里）
+python app.py                          # 静态资源在 static/
+```
 
+双击 `启动资料管家.bat` 效果相同：它会自动寻找 `py` / `python`，缺依赖时自动 `pip install`，
+找不到 Python 会给出明确提示（而不是静默失败）。
+
+```bash
 # 打包成独立应用（PyInstaller）
 pip install pyinstaller
 python -m PyInstaller --noconfirm --clean --name MediaHub --onedir --windowed ^
@@ -75,20 +127,41 @@ python -m PyInstaller --noconfirm --clean --name MediaHub --onedir --windowed ^
 
 ```
 media-manager/
-├── app.py               # 后端（Flask：扫描/监听/导入/AI/重复分析/文件操作）
-├── static/              # 前端（原生 HTML/CSS/JS，无构建）+ icon.png 应用图标
-├── bin/                 # app.ico 与 ffmpeg/ffprobe（可执行文件不入库，见下载地址）
-├── docs/screenshots/    # 快照
-├── mock_ai_server.py    # 本地 mock 模型服务
+├── app.py                   # 后端（Flask：扫描/监听/导入/AI/重复分析/文件操作）
+├── static/                  # 前端（原生 HTML/CSS/JS，无构建）+ icon.png 应用图标
+├── bin/                     # app.ico 与 ffmpeg/ffprobe（可执行文件不入库，见下载地址）
+├── electron/                # 桌面外壳（Electron），发布版安装程序由它打包
+├── docs/screenshots/        # 快照
+├── mock_ai_server.py        # 本地 mock 模型服务
 ├── requirements.txt
-├── 资料管家.lnk          # Windows 启动快捷方式（可选）
-└── 启动资料管家.bat      # 源码运行入口
+├── 安装资料管家.bat          # 一键安装：下载分卷 - 合并 - 校验 - 运行安装程序
+├── MediaHub-Setup-merge.ps1 # 分卷合并脚本（PowerShell，零依赖，推荐）
+├── MediaHub-Setup-merge.py  # 分卷合并脚本（Python 等价版）
+├── 资料管家.lnk              # 开发机上的源码运行快捷方式（换机器需自行指向本地路径）
+└── 启动资料管家.bat          # 源码运行入口
 ```
+
+## 常见问题
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| `*.part1.rar` 用 WinRAR / 7-Zip 打不开 | 它不是 RAR，是自定义 `MHPART` 分卷。用 `安装资料管家.bat` 或 `MediaHub-Setup-merge.ps1` 合并 |
+| 提示「不是 MHPART 分卷」 | 分卷没下完，或下到的不是分卷。重新下载，注意别被浏览器改名 |
+| 合并后提示「缺少 MZ 头」 | 分卷不完整或来自不同版本。删掉两个分卷重下 |
+| 双击安装程序没反应 / 被杀软拦截 | 安装程序未做代码签名。在拦截弹窗里选允许；仍不行可临时关闭拦截后重试 |
+| 实在跑不起来安装程序 | 可跳过安装直接用：`7z x 资料管家-Setup-<版本>.exe -o资料管家`，然后运行 `资料管家\资料管家.exe` |
+| 想装到其它盘 | `安装资料管家.bat -InstallDir "D:\资料管家"`，或给安装程序加参数 `/D=D:\资料管家` |
+| 端口 8765 被占用 | 启动前 `set MEDIAHUB_PORT=8888` |
+| 想换数据存放位置 | 启动前 `set MEDIAHUB_DATA=D:\MediaHub数据` |
 
 ## 隐私与安全
 
 - 完全本地运行，不上传任何文件；AI 识别仅在你配置了模型服务后，把**文件名清单**发给你自己指定的接口
-- AI 的 API Key 明文保存在本机 `.cache/settings.json`（已加入 .gitignore）
+- 用户数据（索引 / 缩略图 / 设置 / 标签）与程序目录分离，更新或重装都不会丢：
+  - 安装版：`%APPDATA%\MediaHub\`
+  - 源码运行：项目下的 `.cache/`
+  - 可用环境变量 `MEDIAHUB_DATA` 指定其它位置
+- AI 的 API Key 以明文保存在该目录的 `settings.json` 里，别把这个目录分享给别人
 
 ## 已知边界（后续可迭代）
 

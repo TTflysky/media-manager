@@ -1,0 +1,7 @@
+# Windows 批处理必须是 CRLF 换行 —— 用 LF 时 cmd 会把中文行切碎当命令执行
+# （现象：报一堆 "'xx' 不是内部或外部命令"，脚本静默半途失效）。
+*.bat text eol=crlf
+
+# PowerShell 脚本用 CRLF；另注意 MediaHub-Setup-merge.ps1 必须保存为 UTF-8 with BOM，
+# 否则 PowerShell 5.1 会按 ANSI 码页解码，中文变乱码并连带解析失败。
+*.ps1 text eol=crlf
