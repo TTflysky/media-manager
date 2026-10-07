@@ -1731,7 +1731,12 @@ def api_settings():
         if "library_name" in data:
             _settings["library_name"] = safe_name(data.get("library_name"), "资料库")
         if "library_drive" in data:
-            _settings["library_drive"] = str(data.get("library_drive") or "").strip().rstrip(":\\").upper()[:2]
+            v = str(data.get("library_drive") or "").strip().rstrip(":\\").upper()[:2]
+            # 保险：主盘留空时自动补"剩余空间最大的盘"，避免空主盘导致导入落到意料外的盘
+            if not v:
+                drives = [d for d in list_drives() if d["free"] > (1 << 30)]
+                v = max(drives, key=lambda d: d["free"])["letter"] if drives else ""
+            _settings["library_drive"] = v
         if "backup_drive" in data:
             _settings["backup_drive"] = str(data.get("backup_drive") or "").strip().rstrip(":\\").upper()[:2]
         if "organize_by_date" in data:

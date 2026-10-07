@@ -1055,7 +1055,12 @@ async function stagingDone() {
 
 function impPathPreview() {
   const auto = !$("#im-drive").value;
-  const drv = $("#im-drive").value || (state.settings && state.settings.library_drive) || "C";
+  const st = state.settings || {};
+  // 自动模式：主盘 → 次盘 → 剩余最大盘（与后端 pick_import_drive 一致）
+  const drives = ((state.overview || {}).drives || []);
+  const byFree = drives.slice().sort((a, b) => b.free - a.free);
+  const autoDrive = st.library_drive || st.backup_drive || (byFree[0] ? byFree[0].letter : "?");
+  const drv = $("#im-drive").value || autoDrive;
   const lib = $("#im-lib").value.trim() || "资料库";
   const cat = $("#im-category").value.trim() || "未分类";
   const d = new Date();
@@ -1433,6 +1438,17 @@ async function aiSuggest() {
       names: imp.files.map((f) => f.name),
       size: humanSize(imp.files.reduce((a, f) => a + (f.size || 0), 0)),
     });
+    const cur = $("#im-category").value.trim();
+    if (cur && cur !== r.category) {
+      if (!confirm(`你已填写「${cur}」，AI 识别为「${r.category}」。
+
+用 AI 的建议替换吗？（选"取消"保留你填的）`)) {
+        toast("已保留你填写的分类");
+        btn.disabled = false;
+        btn.innerHTML = I.ai + "AI 识别";
+        return;
+      }
+    }
     $("#im-category").value = r.category;
     if (r.note && !$("#im-note").value.trim()) $("#im-note").value = r.note;
     updateImpPath();
