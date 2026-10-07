@@ -1069,22 +1069,42 @@ def api_filter_counts():
 
 @app.route("/api/home")
 def api_home():
-    # 主页按"常见格式优先"展示：照片条 = JPEG/PNG，视频条 = MP4/MOV（用户指定）
-    PHOTO_PREF = {"jpg", "jpeg", "png"}
-    VIDEO_PREF = {"mp4", "mov"}
+    # 主页展示常见格式（用户指定）：视频条 MP4/MOV 交替混排，照片条 JPG/PNG 交替混排，
+    # 保证两种格式都能露面（否则数量多的格式会把少的挤掉）
+    PHOTO_PREF = ("jpg", "jpeg", "png")
+    VIDEO_PREF = ("mp4", "mov")
 
-    def pick(pool, prefer):
-        pool = pool[:240]                                     # 取候选池
-        first = [i for i in pool if i["ext"].lower() in prefer]
-        rest = [i for i in pool if i["ext"].lower() not in prefer]
-        return (first + rest)[:24]
+    def interleave(pool, prefer, limit=24):
+        buckets = {p: [] for p in prefer}
+        rest = []
+        for i in pool:
+            e = i["ext"].lower()
+            if e in buckets:
+                buckets[e].append(i)
+            else:
+                rest.append(i)
+        out = []
+        # 轮转取各偏好格式，直到取满 limit
+        while len(out) < limit:
+            added = False
+            for p in prefer:
+                if buckets[p]:
+                    out.append(buckets[p].pop(0))
+                    added = True
+                    if len(out) >= limit:
+                        break
+            if not added:
+                break
+        # 不足则用其他主流格式补齐
+        out.extend(rest[:limit - len(out)])
+        return out
 
     recent = [i for i in get_sorted("all", "", "", "date", "desc") if is_mainstream(i)][:240]
     big = [i for i in get_sorted("all", "", "", "size", "desc") if is_mainstream(i)][:240]
     vids_all = [i for i in get_sorted("video", "", "", "date", "desc") if is_mainstream(i)]
     imgs_all = [i for i in get_sorted("image", "", "", "date", "desc") if is_mainstream(i)]
-    vids = pick(vids_all, VIDEO_PREF)
-    imgs = pick(imgs_all, PHOTO_PREF)
+    vids = interleave(vids_all, VIDEO_PREF)
+    imgs = interleave(imgs_all, PHOTO_PREF)
     with LOCK:
         total, total_size = len(state["items"]), 0
         for it in state["items"].values():
@@ -2356,17 +2376,16 @@ def _serve():
         def watchdog():
             last_ok = time.time()
             while True:
-                time.sleep(30)
+                time.sleep(20)
                 try:
-                    urllib.request.urlopen("http://%s:%d/api/ping" % (HOST, PORT), timeout=10)
-                    last_ok = time.time()
+                    urllib.request.urlopen("http://%s:%d/api/ping" % (HOST, PORT), timeout=8)
+                    last_ok = time.time()               # 仅"成功"时刷新
                 except Exception:
-                    if time.time() - last_ok > 120:      # 连续 2 分钟无响应
+                    # 失败不刷新 last_ok（原 bug：每次失败都重置，永不触发自杀）
+                    if time.time() - last_ok > 90:      # 连续 90 秒无响应
                         log("[watchdog] 服务无响应，自动重启恢复")
                         save_index()
-                        os._exit(9)                      # 桌面壳会重新拉起；单跑时用户可重启
-                    # 404 也算响应（说明服务线程还活着）
-                    last_ok = time.time()
+                        os._exit(9)                     # 桌面壳会重新拉起
         threading.Thread(target=watchdog, daemon=True).start()
     app.run(host=HOST, port=PORT, threaded=True, debug=False)
 
