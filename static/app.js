@@ -223,7 +223,7 @@ function buildSidebar() {
     <div id="scanbox">
       <div id="scanbox-text">正在初始化…</div>
       <button id="btn-rescan">重新扫描所有磁盘</button>
-      <button id="btn-update" class="hidden"><span class="upd-dot"></span>有新版本，点击更新</button>
+      <button id="btn-update"><span class="upd-dot hidden"></span>${state.appVersion ? "v" + state.appVersion + " · " : ""}检查更新</button>
     </div>`);
   sb.innerHTML = parts.join("");
 
@@ -263,7 +263,7 @@ function buildSidebar() {
   renderMixChart();
   updateScanbox();
   $("#btn-update").addEventListener("click", checkUpdateFlow);
-  checkUpdate();
+  applyUpdateBadge();          // 套用已知更新状态（请求在 main() 里已做过）
 }
 
 let mixMode = localStorage.getItem("mh-mix") || "bar";   // bar | pie
@@ -1539,25 +1539,44 @@ async function aiSuggest() {
 }
 
 /* ---------------- 热更新 ---------------- */
-async function checkUpdate() {
+function applyUpdateBadge() {
   const btn = $("#btn-update");
+  if (!btn) return;
+  const r = state.updateInfo;
+  const ver = state.appVersion ? "v" + state.appVersion + " · " : "";
+  if (r && r.has_new) {
+    btn.classList.add("has-new");
+    btn.innerHTML = `<span class="upd-dot"></span>发现新版本 v${r.latest}，点击更新`;
+  } else {
+    btn.classList.remove("has-new");
+    btn.innerHTML = `<span class="upd-dot hidden"></span>${ver}检查更新`;
+  }
+}
+
+async function checkUpdate() {
   try {
     const r = await api("/api/update/check");
-    if (r.has_new) {
-      btn.classList.remove("hidden");
-      btn.dataset.notes = r.notes || "";
-      btn.dataset.latest = r.latest;
-      btn.dataset.assets = JSON.stringify(r.assets || []);
-    } else {
-      btn.classList.add("hidden");
-    }
+    state.appVersion = r.current || state.appVersion;
+    state.updateInfo = r;
+    applyUpdateBadge();
+    if (r.has_new) toast(`发现新版本 v${r.latest}，侧栏底部可一键更新`, 4000);
   } catch (e) { /* 离线/接口失败静默 */ }
 }
 
 async function checkUpdateFlow() {
+  // 点击时实时检查（不用缓存状态），保证反馈准确
+  let r = state.updateInfo;
+  try { r = await api("/api/update/check"); state.updateInfo = r; } catch (e) {
+    return toast("检查更新失败：无法连接 Gitee（" + e.message + "）");
+  }
+  if (!r || !r.ok) return toast("检查更新失败：" + ((r && r.error) || "未知错误"));
+  if (!r.has_new) {
+    return toast(`当前已是最新版本 v${r.current}（Gitee 最新发布 v${r.latest}）`, 3500);
+  }
   const btn = $("#btn-update");
-  const latest = btn.dataset.latest || "";
-  const notes = (btn.dataset.notes || "").slice(0, 400);
+  btn.dataset.assets = JSON.stringify(r.assets || []);
+  const latest = r.latest || "";
+  const notes = (r.notes || "").slice(0, 400);
   if (!confirm(`发现新版本 v${latest}，是否现在下载并安装？\n\n更新内容：\n${notes}\n\n（下载约 140MB，完成后自动运行安装程序，配置与数据不会丢失）`)) return;
   const assets = JSON.parse(btn.dataset.assets || "[]");
   try { await jpost("/api/update/download", { assets }); } catch (e) { return toast("下载启动失败: " + e.message); }
@@ -2123,7 +2142,14 @@ async function main() {
   initIcons();
   bindGlobal();
   await refreshOverview();
+  // 先取版本号（快），侧栏首次渲染即可显示版本
+  try {
+    const _st = await api("/api/update/check");
+    state.appVersion = _st.current || "";
+    state.updateInfo = _st;
+  } catch (e) {}
   buildSidebar();
+  checkUpdate();               // 后台核对（有新版时黄点+提示）
   refreshChatModelSelect();
   updateChatIcons();
   navigate({ mode: "home", label: "主页" });

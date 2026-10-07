@@ -260,15 +260,20 @@ body.native #win {
 #btn-update {
   position: relative; margin-top: 6px; width: 100%;
   font-size: 12px; padding: 6px 0; border-radius: 6px;
-  border: none; background: var(--accent); color: #fff;
-  cursor: pointer; font-weight: 600;
+  border: 1px solid var(--line); background: rgba(255,255,255,.65);
+  color: var(--text); cursor: pointer;
 }
-#btn-update:hover { background: var(--accent-press); }
+#btn-update:hover { background: #fff; }
+#btn-update.has-new {
+  border: none; background: var(--accent); color: #fff; font-weight: 600;
+}
+#btn-update.has-new:hover { background: var(--accent-press); }
 #btn-update .upd-dot {
   display: inline-block; width: 7px; height: 7px; border-radius: 50%;
   background: #ffd60a; margin-right: 6px;
   animation: upd-pulse 1.2s ease-in-out infinite;
 }
+#btn-update .upd-dot.hidden { display: none; }
 @keyframes upd-pulse { 50% { opacity: .3; } }
 
 /* ---------------- 媒体构成图（柱状/饼状） ---------------- */
