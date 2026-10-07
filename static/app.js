@@ -81,7 +81,7 @@ const state = {
   flat: [],            // 当前视图内的媒体文件（用于预览导航 / 范围选择）
   idMap: {},           // id -> item（跨视图的选中项解析）
   loaded: 0, total: 0, sizeSum: 0,
-  filters: { type: "", size: "", date: "", time: "mtime" },   // 侧栏组合筛选（默认按修改时间：复制不造假）
+  filters: { type: "", ext: "", size: "", date: "", time: "mtime" },   // 侧栏组合筛选（默认按修改时间：复制不造假）
   filterCounts: null,       // 联动计数（sizes/dates 分布跟随前置条件）
   filterScope: "所有项目",
   viewDateCounts: null,     // （保留字段，已由 filterCounts 取代）
@@ -133,6 +133,7 @@ const SIDEBAR_STATIC = [
   { mode: "all", label: "所有项目", icon: "stack", color: "#8e8e93" },
   { mode: "photos", label: "照片", icon: "photo", color: "#34c759" },
   { mode: "videos", label: "视频", icon: "film", color: "#af52de" },
+  { mode: "others", label: "其他格式", icon: "stack", color: "#64d2ff" },
 ];
 
 function buildSidebar() {
@@ -157,6 +158,7 @@ function buildSidebar() {
       if (o.mode === "all") cnt = ov.total ? ov.total.toLocaleString() : "";
       if (o.mode === "photos") cnt = ov.img ? ov.img.toLocaleString() : "";
       if (o.mode === "videos") cnt = ov.vid ? ov.vid.toLocaleString() : "";
+      if (o.mode === "others") cnt = ov.other_count ? ov.other_count.toLocaleString() : "";
     }
     parts.push(item(o, cnt));
   }
@@ -177,8 +179,11 @@ function buildSidebar() {
       sizeRows = ov.sizes;
     }
     const dateRows = fc ? fc.dates : ov.dates;
+    // 格式行：具体扩展名（PNG/JPG/MP4…），随当前范围联动计数
+    const extRows = fc && fc.exts ? fc.exts : (ov.types || []);
     parts.push('<div class="sb-title">筛选</div>');
     parts.push(`<div class="sb-filters">
+      <select id="f-ext"><option value="">全部格式</option>${extRows.map((g) => opt(g.key, g.key, g.count)).join("")}</select>
       <select id="f-size"><option value="">全部大小</option>${sizeRows.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
       <select id="f-date"><option value="">全部日期</option>${dateRows.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
       <select id="f-time" title="时间依据">
@@ -235,6 +240,7 @@ function buildSidebar() {
       setTimeout(() => { sb.scrollTop = st; }, 80);
     });
   };
+  bindF("#f-ext", "ext");
   bindF("#f-size", "size");
   bindF("#f-date", "date");
   const ft = sb.querySelector("#f-time");
@@ -396,6 +402,7 @@ async function load() {
     const f = state.filters;
     const qs = new URLSearchParams({
       type: scopeType,
+      fext: state.filters.ext || "",
       fsize: state.filters.size || "",
       fdate: state.filters.date || "",
       ftime: state.filters.time || "mtime",
@@ -574,7 +581,7 @@ async function loadItems(v, offset) {
   }
   const scopeParam = scope ? "&scope=" + scope : "";
   const f = state.filters;
-  const combo = `&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "mtime")}`;
+  const combo = `&fext=${encodeURIComponent(f.ext || "")}&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "mtime")}`;
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
   const data = await api(`/api/items?view=${useView}&key=${useKey}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${scopeParam}${combo}${extra}`);
   state.total = data.total; state.sizeSum = data.size_sum;

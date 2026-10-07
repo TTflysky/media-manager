@@ -117,8 +117,15 @@ SKIP_DIR_NAMES = {
     "application data", "local settings", "documents and settings",
     "my documents", "recent", "sendto", "start menu", "templates",
     "netHood", "prinHood", "userdata",
+    # 程序资源/缓存/备份目录（不是用户媒体，收纳它们只会污染首页）
+    "assets", "static", "resources", "dist", "build", "release",
+    "inetcache", "cache", "cache2", "code cache", "gpucache",
+    "_fix", "backup", "backups", "backup-sync-rest",
+    "plugin-sources-extra", "plugin-sources", "extensions",
+    "thumbs", "thumbnails", "tmp", "temp", "logs", "coverage",
 }
-SKIP_EXTRA = {"node_modules", "__pycache__", "site-packages", ".git", "venv", ".venv"}
+SKIP_EXTRA = {"node_modules", "__pycache__", "site-packages", ".git", "venv", ".venv",
+              ".cache", ".vscode", ".idea", "bower_components", "vendor"}
 
 
 def _bin(name):
@@ -437,6 +444,8 @@ def make_item(dirpath, name, st):
     if ext not in MEDIA_EXTS:
         return None
     path = os.path.join(dirpath, name)
+    if st.st_size <= 0:                  # 0 字节文件（缓存残留）不是有效媒体
+        return None
     # .ts 双义（MPEG-TS 视频 vs TypeScript 源码）：头部校验剔除假视频
     if ext == ".ts" and not _looks_like_mpeg_ts(path):
         return None
@@ -700,6 +709,13 @@ def load_index():
                     continue
                 # 清洗：导入暂存区的文件不属于用户媒体库
                 if it.get("path", "").lower().startswith(staging_low):
+                    continue
+                # 清洗：0 字节文件（缓存垃圾）
+                if (it.get("size") or 0) <= 0:
+                    continue
+                # 清洗：路径含程序资源/缓存目录段（assets/INetCache/_fix 等）
+                parts = it.get("path", "").lower().replace("/", "\\").split("\\")
+                if any(p in SKIP_DIR_NAMES or p in SKIP_EXTRA for p in parts[:-1]):
                     continue
                 state["items"][it["id"]] = it
                 kept += 1
@@ -1006,6 +1022,7 @@ def api_filter_counts():
     """联动筛选计数：给定已选的前置条件，返回下一个维度的分布。
     大小分档动态生成：对数刻度、上界顶到当前范围内探测到的最大文件。"""
     typ = request.args.get("type", "")        # photos / videos / 空=全部
+    fext = request.args.get("fext", "").upper()
     fsize = request.args.get("fsize", "")
     fdate = request.args.get("fdate", "")
     ftime = request.args.get("ftime", "mtime")
@@ -1019,6 +1036,12 @@ def api_filter_counts():
         items = [i for i in items if i["type"] == "video"]
     if fdate:
         items = [i for i in items if dbucket(i, tkey)[0] == fdate]
+    # 格式维度的联动计数（受其它条件影响）
+    by_ext = {}
+    for i in items:
+        by_ext[i["ext"].upper()] = by_ext.get(i["ext"].upper(), 0) + 1
+    if fext:
+        items = [i for i in items if i["ext"].upper() == fext]
 
     buckets, order = size_buckets_for(items)
     if fsize:
@@ -1037,6 +1060,8 @@ def api_filter_counts():
     dates = sorted(by_date.items(), key=lambda kv: date_rank(kv[0]))
     return jsonify(total=len(items),
                    buckets=buckets,                   # 全量档位（含空档）供下拉显示
+                   exts=sorted(({"key": k, "count": v} for k, v in by_ext.items()),
+                               key=lambda g: -g["count"]),
                    sizes=sizes,
                    dates=[{"key": k, "label": DATE_LABELS.get(k) or _label_for(k),
                            "count": c} for k, c in dates])
@@ -1070,6 +1095,7 @@ def api_items():
     # 其他格式（ico/dng/mts…）默认下沉：仅当显式查看该类型、搜索或"其他格式"视图时出现
     others = request.args.get("others", "")           # ""=默认下沉, "1"=只看其他格式
     ftype = request.args.get("ftype", "")
+    fext = request.args.get("fext", "").strip()
     fsize = request.args.get("fsize", "")
     fdate = request.args.get("fdate", "")
     ftime = request.args.get("ftime", "mtime")       # 时间依据：mtime=修改（默认）, ctime=创建
@@ -1087,6 +1113,8 @@ def api_items():
         out = [i for i in out if i["type"] == "image"]
     elif scope == "videos":
         out = [i for i in out if i["type"] == "video"]
+    if fext:
+        out = [i for i in out if i["ext"].upper() == fext.upper()]
     if fsize:
         if fsize.startswith("d"):                     # 动态档 key（与 filter-counts 同一套分档）
             scope_items = out
