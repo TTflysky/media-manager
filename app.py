@@ -69,6 +69,15 @@ IMG_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".heif",
 VID_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v",
             ".mpg", ".mpeg", ".3gp", ".ts", ".m2ts", ".mts", ".rmvb", ".rm", ".vob", ".f4v"}
 MEDIA_EXTS = IMG_EXTS | VID_EXTS
+
+# 主流格式（默认视图只显示这些）；其余为"其他格式"（ICO 系统图标、RAW、老摄像机格式等）
+MAINSTREAM_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
+                   ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv", ".webm", ".m4v"}
+# 明显的杂图（系统图标/托盘图等小文件），连"其他格式"都默认不进，只在按类型视图里可见
+JUNK_EXTS = {".ico"}
+
+def is_mainstream(item):
+    return ("." + (item.get("ext") or "").lower()) in MAINSTREAM_EXTS
 SKIP_DIR_NAMES = {
     "$recycle.bin", "system volume information", "windows", "program files",
     "program files (x86)", "programdata", "recovery", "msocache", "perflogs",
@@ -795,11 +804,18 @@ def api_overview():
     sig = ("ov", n // 500)
     if _ov_cache["sig"] == sig and time.time() - _ov_cache["ts"] < 5:
         return jsonify(_ov_cache["data"])
-    by_ext, by_size, by_date = {}, {}, {}
+    by_ext, by_size, by_date, by_tag = {}, {}, {}, {}
     n_img = n_vid = 0
+    n_main = n_other = 0
+    other_size = 0
     total_size = 0
     for it in items:
         total_size += it["size"]
+        if is_mainstream(it):
+            n_main += 1
+        else:
+            n_other += 1
+            other_size += it["size"]
         e = (it["ext"] or "?").upper()
         g = by_ext.setdefault(e, {"key": e, "count": 0, "size": 0, "type": it["type"]})
         g["count"] += 1
@@ -835,6 +851,9 @@ def api_overview():
         "sizes": sorted(by_size.values(), key=lambda g: SIZE_ORDER.index(g["key"])),
         "dates": sorted(by_date.values(), key=lambda g: date_rank(g["key"])),
         "tags": sorted(by_tag.values(), key=lambda g: -g["count"]),
+        "main": n_main,
+        "other_count": n_other,
+        "other_size": other_size,
     }
     _ov_cache.update(sig=sig, data=data, ts=time.time())
     return jsonify(data)
@@ -862,10 +881,10 @@ def _label_for(key):
 
 @app.route("/api/home")
 def api_home():
-    recent = get_sorted("all", "", "", "date", "desc")[:24]
-    big = get_sorted("all", "", "", "size", "desc")[:24]
-    vids = get_sorted("video", "", "", "date", "desc")[:24]
-    imgs = get_sorted("image", "", "", "date", "desc")[:24]
+    recent = [i for i in get_sorted("all", "", "", "date", "desc") if is_mainstream(i)][:24]
+    big = [i for i in get_sorted("all", "", "", "size", "desc") if is_mainstream(i)][:24]
+    vids = [i for i in get_sorted("video", "", "", "date", "desc") if is_mainstream(i)][:24]
+    imgs = [i for i in get_sorted("image", "", "", "date", "desc") if is_mainstream(i)][:24]
     with LOCK:
         total, total_size = len(state["items"]), 0
         for it in state["items"].values():
@@ -885,9 +904,16 @@ def api_items():
     q = request.args.get("q", "").strip()
     sort = request.args.get("sort", "date")
     order = request.args.get("order", "desc")
+    # 其他格式（ico/dng/mts…）默认下沉：仅当显式查看该类型、搜索或"其他格式"视图时出现
+    others = request.args.get("others", "")           # ""=默认下沉, "1"=只看其他格式
     limit = min(int(request.args.get("limit", 400) or 400), 1000)
     offset = max(int(request.args.get("offset", 0) or 0), 0)
     out = get_sorted(view, key, q, sort, order)
+    if view == "all":
+        if others == "1":
+            out = [i for i in out if not is_mainstream(i)]
+        elif not q and view == "all":
+            out = [i for i in out if is_mainstream(i)]
     page = out[offset:offset + limit]
     return jsonify(total=len(out), size_sum=sum(x["size"] for x in out),
                    items=page)

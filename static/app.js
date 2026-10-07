@@ -135,13 +135,19 @@ function buildSidebar() {
   }
 
   if (ov) {
-    parts.push('<div class="sb-title">按类型</div>');
-    const ticon = (t) => (t === "image" ? "photo" : "film");
-    const tcolor = (t) => (t === "image" ? "#0a84ff" : "#af52de");
-    ov.types.slice(0, 12).forEach((g) =>
-      parts.push(item({ mode: "type", key: g.key, label: g.key, icon: ticon(g.type), color: tcolor(g.type) }, g.count.toLocaleString())));
-    if (ov.types.length > 12)
-      parts.push(`<div class="sb-item" style="color:var(--text3)">…共 ${ov.types.length} 种格式</div>`);
+  parts.push('<div class="sb-title">按类型</div>');
+  const ticon = (t) => (t === "image" ? "photo" : "film");
+  const tcolor = (t) => (t === "image" ? "#0a84ff" : "#af52de");
+  // 只列主流格式类型；ICO 等杂项格式归入"其他格式"下沉区
+  const mainTypes = (ov.types || []).filter((g) =>
+    MAINSTREAM_EXTS.has((g.key || "").toLowerCase()));
+  mainTypes.slice(0, 12).forEach((g) =>
+    parts.push(item({ mode: "type", key: g.key, label: g.key, icon: ticon(g.type), color: tcolor(g.type) }, g.count.toLocaleString())));
+  if (ov.other_count)
+    parts.push(item({ mode: "others", label: "其他格式", icon: "stack", color: "#8e8e93" },
+      ov.other_count.toLocaleString()));
+  if (mainTypes.length > 12)
+    parts.push(`<div class="sb-item" style="color:var(--text3)">…共 ${mainTypes.length} 种格式</div>`);
 
     parts.push('<div class="sb-title">按大小</div>');
     ov.sizes.forEach((g, i) =>
@@ -366,11 +372,12 @@ async function loadHome() {
 }
 
 /* ---- 分类视图 ---- */
-const VIEWMAP = { photos: "image", videos: "video", tag: "tag" };   // 前端模式 -> 后端 view 参数
+const VIEWMAP = { photos: "image", videos: "video", tag: "tag", others: "all_others" };   // 前端模式 -> 后端 view 参数
 async function loadItems(v, offset) {
   const vm = VIEWMAP[v.mode] || v.mode;
+  const others = v.mode === "others" ? "&others=1" : "";
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
-  const data = await api(`/api/items?view=${vm}&key=${encodeURIComponent(v.key || "")}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${extra}`);
+  const data = await api(`/api/items?view=${vm === "all_others" ? "all" : vm}&key=${encodeURIComponent(v.key || "")}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${extra}`);
   state.total = data.total; state.sizeSum = data.size_sum;
   if (offset === 0) {
     state.flat = data.items;
@@ -784,6 +791,8 @@ async function doRename() {
 }
 
 /* ---------------- 导入归类（拖进来 → 询问 → 自动整理标注） ---------------- */
+const MAINSTREAM_EXTS = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp",
+  "mp4", "mov", "avi", "mkv", "wmv", "flv", "webm", "m4v"]);
 const IMG_EXT_SET = new Set("jpg jpeg png gif bmp webp heic heif tif tiff jfif ico avif dng".split(" "));
 const VID_EXT_SET = new Set("mp4 mkv avi mov wmv flv webm m4v mpg mpeg 3gp ts m2ts mts rmvb rm vob f4v".split(" "));
 const imp = { batch: null, files: [], uploading: false, importing: false };
