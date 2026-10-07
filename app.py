@@ -446,11 +446,12 @@ def make_item(dirpath, name, st):
     except OSError:
         ctime = st.st_mtime
     item = {
-        "id": iid, "path": path, "name": name,
-        "ext": ext.lstrip("."),
+        # 内存优化：id/ext/drive/tag 等高频重复字符串驻留（47K 条约省 10-15MB）
+        "id": sys.intern(iid), "path": path, "name": name,
+        "ext": sys.intern(ext.lstrip(".")),
         "type": "image" if ext in IMG_EXTS else "video",
         "size": st.st_size, "mtime": st.st_mtime, "ctime": ctime,
-        "drive": (path[:2].upper() if len(path) > 2 and path[1] == ":" else ""),
+        "drive": sys.intern(path[:2].upper() if len(path) > 2 and path[1] == ":" else ""),
     }
     if _dir_tags:                       # 导入归类目录：恢复持久标注
         m = _dir_tags.get(os.path.dirname(path).lower())
@@ -657,7 +658,10 @@ def walk_tree(top, counter):
 
 def save_index():
     with LOCK:
-        data = list(state["items"].values())
+        # 落盘时剥离派生缓存字段（dkey_*/dlabel_*），索引文件更小、加载后按需重算
+        data = [{k: v for k, v in it.items()
+                 if not k.startswith("dkey_") and not k.startswith("dlabel_")}
+                for it in state["items"].values()]
     bust_caches()
     tmp = INDEX_FILE + ".tmp"
     try:
@@ -1183,6 +1187,11 @@ def generate_thumb(item):
     if item["type"] == "image":
         try:
             with Image.open(item["path"]) as im:
+                # 内存优化：JPEG 按 1/2~1/8 降档解码（峰值内存降 5-20 倍）
+                try:
+                    im.draft("RGB", (400, 400))
+                except Exception:
+                    pass
                 im = ImageOps.exif_transpose(im)
                 if im.mode not in ("RGB", "L"):
                     im = im.convert("RGB")

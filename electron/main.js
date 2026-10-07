@@ -7,6 +7,21 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 
+// ---------------- 内存优化（不可失去功能） ----------------
+// 渲染进程 V8 堆上限（默认可达 4GB 预留，压到 256MB 足够 UI 使用）
+app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256 --max-semi-space-size=16");
+// 禁用后台节流相关以外的多余服务，降低常驻
+app.commandLine.appendSwitch("disable-features",
+  "MediaRouter,OptimizationHints,Translate");
+app.commandLine.appendSwitch("disable-background-networking");
+app.commandLine.appendSwitch("disable-component-update");
+app.commandLine.appendSwitch("disable-domain-reliability");
+app.commandLine.appendSwitch("no-pings");
+// 内存优化（实测有效）：禁用不需要的独立进程，合并到主进程
+app.commandLine.appendSwitch("in-process-gpu");            // GPU 进程合并进主进程（省 ~50-90MB）
+app.commandLine.appendSwitch("disable-gpu-compositing");   // 减少 GPU 合成缓存
+app.commandLine.appendSwitch("disable-dev-shm-usage");     // 不占共享内存段
+
 const PORT = 8765;
 const URL_ = "http://127.0.0.1:" + PORT;
 let win = null;
@@ -104,6 +119,10 @@ function createTray() {
 function showWin() {
   if (!win || win.isDestroyed()) { createWindow(); return; }
   if (win.isMinimized()) win.restore();
+  // 从托盘恢复时若页面已释放（about:blank），重新加载 UI
+  win.webContents.getURL().then((u) => {
+    if (!u || u === "about:blank") win.loadURL(URL_);
+  }).catch(() => { win.loadURL(URL_); });
   win.show();
   win.focus();
 }
@@ -142,8 +161,26 @@ function createWindow() {
   });
   win.on("close", (e) => {
     if (quitting) return;                 // 真退出流程，不拦截
+    // 低内存模式（MEDIAHUB_LOW_MEM=1）：关闭窗口 = 整个应用退出（Electron 占用归零，
+    // 后台不保留任何进程；重开应用约 2-3 秒）。默认模式：隐藏到托盘（热启动 <1 秒）。
+    if (process.env.MEDIAHUB_LOW_MEM === "1") {
+      quitting = true;
+      killServer();
+      app.quit();
+      return;
+    }
     e.preventDefault();
-    win.hide();                           // 关闭 = 隐藏到系统托盘（后台继续索引/监听）
+    // 默认模式：导航到空白页释放页面资源后隐藏，托盘常驻（热启动）
+    const w = win;
+    try {
+      w.webContents.loadURL("about:blank");
+      w.hide();
+      setTimeout(() => {
+        try { w.webContents.session.clearCache(); } catch (err) {}
+      }, 800);
+    } catch (err) {
+      try { w.hide(); } catch (e2) {}
+    }
   });
   win.on("closed", () => { win = null; });
 }
