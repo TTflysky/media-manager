@@ -1236,10 +1236,12 @@ function closeImport() {
 
 /* ---------------- 重复文件清理 ---------------- */
 async function loadDups() {
+  hideEmpty();                                  // 清除"加载中"占位（load() 会先行显示）
   const el = $("#dupsview");
   el.classList.remove("hidden");
   const d = await api("/api/dups");
   renderDups(d);
+  hideEmpty();
 }
 
 function renderDups(d) {
