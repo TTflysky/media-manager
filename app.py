@@ -468,7 +468,50 @@ def list_drives():
     return drives
 
 
+SIZE_ORDER = ["s0", "s1", "s2", "s3", "s4"]
+
+
+def _fmt_gb(n):
+    for u, div in (("TB", 1 << 40), ("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= div:
+            v = n / div
+            return ("%d %s" % (v, u)) if v >= 10 else ("%.1f %s" % (v, u))
+    return "%d B" % n
+
+
+def _range_label(a, b):
+    if a == 0:
+        return "小于 " + _fmt_gb(max(b - 1, 1))
+    return "%s – %s" % (_fmt_gb(a), _fmt_gb(max(b - 1, 1)))
+
+
+def size_buckets_for(items, max_bins=9):
+    """动态大小分档：对数刻度（×4），下界贴最小文件、上界顶到探测到的最大文件。"""
+    if not items:
+        return [(k, l) for k, l in [
+            ("s0", "小于 1 MB"), ("s1", "1 MB – 10 MB"), ("s2", "10 MB – 100 MB"),
+            ("s3", "100 MB – 1 GB"), ("s4", "大于 1 GB")]], SIZE_ORDER
+    sizes = sorted(i["size"] for i in items)
+    hi = max(sizes[-1], 1)
+    edges = [0]
+    e = 64 * 1024                                  # 起始下界 64KB
+    while e < hi and len(edges) < max_bins - 1:
+        edges.append(e)
+        e *= 4
+    if edges[-1] <= hi:
+        edges.append(hi + 1)                       # 末档兜住最大文件
+    if len(edges) < 3:
+        edges = [0, max(1, sizes[0]), hi + 1]
+    buckets, order = [], []
+    for i in range(len(edges) - 1):
+        key = "d%d" % i
+        buckets.append((key, _range_label(edges[i], edges[i + 1])))
+        order.append(key)
+    return buckets, order
+
+
 def size_bucket(item):
+    """兼容旧调用（固定 5 档）。联动筛选用 size_buckets_for 动态分档。"""
     s = item["size"]
     if s < 1 << 20:
         return "s0", "小于 1 MB"
@@ -481,7 +524,12 @@ def size_bucket(item):
     return "s4", "大于 1 GB"
 
 
-SIZE_ORDER = ["s0", "s1", "s2", "s3", "s4"]
+def size_bucket_dyn(item, buckets):
+    size = item["size"]
+    for key, _ in buckets:
+        if size < int(key[1:]):
+            return key, ""
+    return buckets[-1]
 
 
 def date_bucket(ts):
@@ -884,11 +932,11 @@ def _label_for(key):
 @app.route("/api/filter-counts")
 def api_filter_counts():
     """联动筛选计数：给定已选的前置条件，返回下一个维度的分布。
-    例：选了"视频"后，返回视频里各日期的数量、各大小档的数量。"""
+    大小分档动态生成：对数刻度、上界顶到当前范围内探测到的最大文件。"""
     typ = request.args.get("type", "")        # photos / videos / 空=全部
     fsize = request.args.get("fsize", "")
     fdate = request.args.get("fdate", "")
-    ftime = request.args.get("ftime", "ctime")
+    ftime = request.args.get("ftime", "mtime")
     tkey = "mtime" if ftime == "mtime" else "ctime"
 
     with LOCK:
@@ -897,21 +945,26 @@ def api_filter_counts():
         items = [i for i in items if i["type"] == "image"]
     elif typ == "videos":
         items = [i for i in items if i["type"] == "video"]
-    if fsize:
-        items = [i for i in items if size_bucket(i)[0] == fsize]
     if fdate:
         items = [i for i in items if dbucket(i, tkey)[0] == fdate]
 
+    buckets, order = size_buckets_for(items)
+    if fsize:
+        items = [i for i in items if size_bucket_dyn(i, buckets)[0] == fsize]
+
     by_size, by_date = {}, {}
     for it in items:
-        bk, bl = size_bucket(it)
-        g = by_size.setdefault(bk, {"key": bk, "label": bl, "count": 0})
+        bk, _ = size_bucket_dyn(it, buckets)
+        g = by_size.setdefault(bk, {"key": bk, "label": "", "count": 0})
         g["count"] += 1
         dk, _ = dbucket(it, tkey)
         by_date[dk] = by_date.get(dk, 0) + 1
-    sizes = sorted(by_size.values(), key=lambda g: SIZE_ORDER.index(g["key"]))
+    labels = dict(buckets)
+    sizes = [dict(g, label=labels.get(g["key"], g["key"])) for g in
+             sorted(by_size.values(), key=lambda g: order.index(g["key"]))]
     dates = sorted(by_date.items(), key=lambda kv: date_rank(kv[0]))
     return jsonify(total=len(items),
+                   buckets=buckets,                   # 全量档位（含空档）供下拉显示
                    sizes=sizes,
                    dates=[{"key": k, "label": DATE_LABELS.get(k) or _label_for(k),
                            "count": c} for k, c in dates])
@@ -947,7 +1000,7 @@ def api_items():
     ftype = request.args.get("ftype", "")
     fsize = request.args.get("fsize", "")
     fdate = request.args.get("fdate", "")
-    ftime = request.args.get("ftime", "ctime")       # 时间依据：ctime=创建, mtime=修改
+    ftime = request.args.get("ftime", "mtime")       # 时间依据：mtime=修改（默认）, ctime=创建
     scope = request.args.get("scope", "")            # 联动筛选链第一环：photos / videos
     limit = min(int(request.args.get("limit", 400) or 400), 1000)
     offset = max(int(request.args.get("offset", 0) or 0), 0)
@@ -963,7 +1016,12 @@ def api_items():
     elif scope == "videos":
         out = [i for i in out if i["type"] == "video"]
     if fsize:
-        out = [i for i in out if size_bucket(i)[0] == fsize]
+        if fsize.startswith("d"):                     # 动态档 key（与 filter-counts 同一套分档）
+            scope_items = out
+            buckets, _order = size_buckets_for(scope_items)
+            out = [i for i in out if size_bucket_dyn(i, buckets)[0] == fsize]
+        else:
+            out = [i for i in out if size_bucket(i)[0] == fsize]
     if fdate:
         tkey = "mtime" if ftime == "mtime" else "ctime"
         out = [i for i in out if dbucket(i, tkey)[0] == fdate]

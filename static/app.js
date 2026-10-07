@@ -156,11 +156,20 @@ function buildSidebar() {
     const fc = state.filterCounts;      // 联动计数（跟随已选类型/大小/日期）
     const opt = (v, label, n) => `<option value="${esc(v)}">${esc(label)}${n != null ? " (" + n.toLocaleString() + ")" : ""}</option>`;
     const timeLabel = f.time === "ctime" ? "创建时间" : "修改时间";
-    const cur = state.view.mode === "filtered" ? "" : "";
+    // 大小档：联动接口的动态档位（覆盖到最大文件），空档计 0 一并显示
+    let sizeRows;
+    if (fc && fc.buckets) {
+      const cnt = {};
+      (fc.sizes || []).forEach((g) => (cnt[g.key] = g.count));
+      sizeRows = fc.buckets.map(([k, l]) => ({ key: k, label: l, count: cnt[k] || 0 }));
+    } else {
+      sizeRows = ov.sizes;
+    }
+    const dateRows = fc ? fc.dates : ov.dates;
     parts.push('<div class="sb-title">筛选</div>');
     parts.push(`<div class="sb-filters">
-      <select id="f-size"><option value="">全部大小</option>${(fc ? fc.sizes : ov.sizes).map((g) => opt(g.key, g.label, g.count)).join("")}</select>
-      <select id="f-date"><option value="">全部日期</option>${(fc ? fc.dates : ov.dates).map((g) => opt(g.key, g.label, g.count)).join("")}</select>
+      <select id="f-size"><option value="">全部大小</option>${sizeRows.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
+      <select id="f-date"><option value="">全部日期</option>${dateRows.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
       <select id="f-time" title="时间依据">
         <option value="mtime">按修改时间（默认）</option>
         <option value="ctime">按创建时间</option>
