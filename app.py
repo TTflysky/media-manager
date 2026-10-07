@@ -749,9 +749,10 @@ def get_sorted(view, key, q, sort, order):
         out.append(it)
     keyfn = {"size": lambda x: x["size"],
              "name": lambda x: x["name"].lower(),
-             "mtime": lambda x: x["mtime"]}.get(sort)
+             "ctime": lambda x: x.get("ctime") or 0,
+             "mtime": lambda x: x.get("mtime") or 0}.get(sort)
     if keyfn is None:
-        keyfn = lambda x: x.get("ctime") or x.get("mtime") or 0
+        keyfn = lambda x: x.get("mtime") or x.get("ctime") or 0   # 默认按修改时间（内容产生的真实时刻）
     out.sort(key=keyfn, reverse=(order == "desc"))
     _sorted_cache.update(sig=sig, list=out, ts=time.time())
     return out
@@ -939,7 +940,7 @@ def api_items():
     view = request.args.get("view", "all")
     key = request.args.get("key", "")
     q = request.args.get("q", "").strip()
-    sort = request.args.get("sort", "date")
+    sort = request.args.get("sort", "mtime")
     order = request.args.get("order", "desc")
     # 其他格式（ico/dng/mts…）默认下沉：仅当显式查看该类型、搜索或"其他格式"视图时出现
     others = request.args.get("others", "")           # ""=默认下沉, "1"=只看其他格式
@@ -989,7 +990,7 @@ def api_browse():
     """文件夹视图：实时读取磁盘目录（不等扫描）。"""
     path = request.args.get("path", "").strip()
     q = request.args.get("q", "").strip().lower()
-    sort = request.args.get("sort", "date")
+    sort = request.args.get("sort", "mtime")
     order = request.args.get("order", "desc")
     drives = list_drives()
     if not path:

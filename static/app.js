@@ -81,11 +81,11 @@ const state = {
   flat: [],            // 当前视图内的媒体文件（用于预览导航 / 范围选择）
   idMap: {},           // id -> item（跨视图的选中项解析）
   loaded: 0, total: 0, sizeSum: 0,
-  filters: { type: "", size: "", date: "", time: "ctime" },   // 侧栏组合筛选（AND）
+  filters: { type: "", size: "", date: "", time: "mtime" },   // 侧栏组合筛选（默认按修改时间：复制不造假）
   filterCounts: null,       // 联动计数（sizes/dates 分布跟随前置条件）
   filterScope: "所有项目",
   viewDateCounts: null,     // （保留字段，已由 filterCounts 取代）
-  q: "", sort: "date", order: "desc", layout: "grid",
+  q: "", sort: "mtime", order: "desc", layout: "grid",
   scanning: false, overview: null, foldersPayload: null,
 };
 
@@ -155,15 +155,15 @@ function buildSidebar() {
     const f = state.filters;
     const fc = state.filterCounts;      // 联动计数（跟随已选类型/大小/日期）
     const opt = (v, label, n) => `<option value="${esc(v)}">${esc(label)}${n != null ? " (" + n.toLocaleString() + ")" : ""}</option>`;
-    const timeLabel = f.time === "mtime" ? "修改时间" : "创建时间";
+    const timeLabel = f.time === "ctime" ? "创建时间" : "修改时间";
     const cur = state.view.mode === "filtered" ? "" : "";
     parts.push('<div class="sb-title">筛选</div>');
     parts.push(`<div class="sb-filters">
       <select id="f-size"><option value="">全部大小</option>${(fc ? fc.sizes : ov.sizes).map((g) => opt(g.key, g.label, g.count)).join("")}</select>
       <select id="f-date"><option value="">全部日期</option>${(fc ? fc.dates : ov.dates).map((g) => opt(g.key, g.label, g.count)).join("")}</select>
       <select id="f-time" title="时间依据">
+        <option value="mtime">按修改时间（默认）</option>
         <option value="ctime">按创建时间</option>
-        <option value="mtime">按修改时间（复制不变）</option>
       </select>
       <div class="sb-filter-note">范围：${esc(state.filterScope)} · 依据：${timeLabel}${fc ? " · 命中 " + fc.total.toLocaleString() : ""}</div>
     </div>`);
@@ -210,7 +210,7 @@ function buildSidebar() {
   bindF("#f-date", "date");
   const ft = sb.querySelector("#f-time");
   if (ft) {
-    ft.value = state.filters.time || "ctime";
+    ft.value = state.filters.time || "mtime";
     ft.addEventListener("change", () => {
       state.filters.time = ft.value;
       navigate({ mode: "filtered", label: "筛选结果" });
@@ -292,7 +292,7 @@ async function load() {
       type: scopeType,
       fsize: state.filters.size || "",
       fdate: state.filters.date || "",
-      ftime: state.filters.time || "ctime",
+      ftime: state.filters.time || "mtime",
     });
     api("/api/filter-counts?" + qs)
       .then((d) => {
@@ -456,7 +456,7 @@ async function loadItems(v, offset) {
   }
   const scopeParam = scope ? "&scope=" + scope : "";
   const f = state.filters;
-  const combo = `&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "ctime")}`;
+  const combo = `&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "mtime")}`;
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
   const data = await api(`/api/items?view=${useView}&key=${useKey}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${scopeParam}${combo}${extra}`);
   state.total = data.total; state.sizeSum = data.size_sum;
@@ -519,7 +519,7 @@ function listRow(it, idx) {
     <span class="lcell lname"><span style="color:${it.type === "image" ? "#0a84ff" : "#af52de"}">${I[it.type === "image" ? "photo" : "film"]}</span>${esc(it.name)}</span>
     <span class="lcell r dim">${humanSize(it.size)}</span>
     <span class="lcell r dim">${kindLabel(it)}</span>
-    <span class="lcell r dim">${fmtDate(it.ctime)}</span>
+    <span class="lcell r dim">${fmtDate(it.mtime)}</span>
   </div>`;
 }
 
@@ -1489,7 +1489,7 @@ function chatClear() {
 function buildSortMenu() {
   const m = $("#sortmenu");
   const items = [
-    ["date", "创建日期"], ["mtime", "修改日期"], ["size", "大小"], ["name", "名称"],
+    ["mtime", "修改日期（默认）"], ["ctime", "创建日期"], ["size", "大小"], ["name", "名称"],
   ];
   m.innerHTML = items.map(([k, l]) =>
     `<div class="mi" data-k="${k}"><span class="ck">${state.sort === k && !state.view._sort ? "✓" : ""}</span>${l}</div>`).join("")
