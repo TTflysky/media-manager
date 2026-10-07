@@ -1,7 +1,7 @@
 {
   "name": "mediahub",
   "productName": "资料管家",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "资料管家 MediaHub —— 本地图片/视频资料管理器",
   "main": "main.js",
   "author": "tang-changxu",
