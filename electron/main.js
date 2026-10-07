@@ -94,6 +94,8 @@ function createWindow() {
   win.loadURL(URL_);
   win.once("ready-to-show", () => {
     win.show();                          // 立即可见：绝不出现"看不见关不掉"的窗口
+    // AppUserModelID 已在 app 级注册；再通过窗口属性补一次（部分 Win11 构建需要）
+    try { win.setAppDetails && win.setAppDetails({ appId: "com.mediahub.app" }); } catch (e) {}
     hardenWindowChrome();
     setTimeout(hardenWindowChrome, 1500);   // 窗口句柄就绪后再补一次
   });
@@ -135,6 +137,9 @@ ipcMain.on("win-control", (e, cmd) => {
   else if (cmd === "min") win.minimize();
   else if (cmd === "max") win.isMaximized() ? win.unmaximize() : win.maximize();
 });
+
+// 任务栏/托盘角标挂载：显式注册 AppUserModelID（无边框窗口在 Win11 的已知问题）
+app.setAppUserModelId("com.mediahub.app");
 
 // 单实例锁：重复启动时聚焦已有窗口并退出新进程（杜绝双实例互相打架）
 const gotLock = app.requestSingleInstanceLock();
