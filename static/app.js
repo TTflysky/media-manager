@@ -510,11 +510,12 @@ async function loadHome() {
   $("#homeview").innerHTML = html || "";
   $("#homeview").classList.remove("hidden");
   bindPool();
-  $("#homeview").querySelectorAll(".scard").forEach((el) => bindCardEvents(el, state.flat, el.dataset.idx * 1));
-  // 每个横条单独维护 flat
+  // 每个横条单独绑定（注意：homeview 的第一个子元素是拖入池，不能用 children[si] 定位横条，会整体错位一格）
+  const stripEls = $("#homeview").querySelectorAll(".strip");
   data.strips.forEach((s, si) => {
     s.items.forEach((it) => { state.idMap[it.id] = it; });
-    const stripEl = $("#homeview").children[si];
+    const stripEl = stripEls[si];
+    if (!stripEl) return;
     stripEl.querySelectorAll(".scard").forEach((el, i) => {
       el.dataset.idx = i;
       bindCardEvents(el, s.items, i);
