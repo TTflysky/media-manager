@@ -759,6 +759,11 @@ def api_drives():
     return jsonify(list_drives())
 
 
+@app.route("/api/ping")
+def api_ping():
+    return jsonify(ok=True, t=time.time())
+
+
 @app.route("/api/status")
 def api_status():
     with LOCK:
@@ -1857,7 +1862,24 @@ def open_browser():
 
 
 def _serve():
-    """启动 HTTP 服务（阻塞）。"""
+    """启动 HTTP 服务（阻塞）。带看门狗线程：接口长时间无响应则整个进程自杀，
+    由桌面壳/用户重启恢复（比永久挂死好）。"""
+    if os.environ.get("MEDIAHUB_NO_WATCHDOG") != "1":
+        def watchdog():
+            last_ok = time.time()
+            while True:
+                time.sleep(30)
+                try:
+                    urllib.request.urlopen("http://%s:%d/api/ping" % (HOST, PORT), timeout=10)
+                    last_ok = time.time()
+                except Exception:
+                    if time.time() - last_ok > 120:      # 连续 2 分钟无响应
+                        log("[watchdog] 服务无响应，自动重启恢复")
+                        save_index()
+                        os._exit(9)                      # 桌面壳会重新拉起；单跑时用户可重启
+                    # 404 也算响应（说明服务线程还活着）
+                    last_ok = time.time()
+        threading.Thread(target=watchdog, daemon=True).start()
     app.run(host=HOST, port=PORT, threaded=True, debug=False)
 
 

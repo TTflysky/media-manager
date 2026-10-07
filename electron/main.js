@@ -32,7 +32,15 @@ function startServer() {
       MEDIAHUB_NO_BROWSER: "1",
     }),
   });
-  serverProc.on("exit", () => { serverProc = null; });
+  serverProc.on("exit", (code) => {
+    serverProc = null;
+    // 看门狗自杀（exit 9）= 服务挂死自动重启；窗口还开着就拉起新服务并刷新
+    if (code === 9 && win && !win.isDestroyed() && !quitting) {
+      ensureServer().then(() => {
+        if (win && !win.isDestroyed()) win.reload();
+      });
+    }
+  });
 }
 
 // 检查 8765 上的服务是否为"我们的后端"（而不是来历不明的占用）
@@ -136,4 +144,11 @@ app.on("window-all-closed", () => {
     try { serverProc.kill(); } catch (e) {}
   }
   app.quit();
+});
+
+// 兜底：正常退出信号之外，确保没有残留的后端进程占用 8765（僵尸实例是卡死根源）
+app.on("quit", () => {
+  try {
+    spawn("taskkill", ["/F", "/IM", "MediaHubServer.exe"], { windowsHide: true, stdio: "ignore" });
+  } catch (e) {}
 });
