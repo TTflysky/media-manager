@@ -625,6 +625,7 @@ def date_rank(key):
 
 def walk_tree(top, counter):
     root_low = ROOT.lower()
+    data_low = DATA_DIR.lower()
     stack = [top]
     while stack:
         d = stack.pop()
@@ -637,9 +638,11 @@ def walk_tree(top, counter):
         for e in entries:
             try:
                 if e.is_dir(follow_symlinks=False):
+                    plow = e.path.lower()
                     if (not should_skip(e.name) and not is_junction_entry(e)
-                            and not e.path.lower().startswith(root_low)):
-                        dirs.append(e.path)   # 跳过应用自身目录（缓存/缩略图不是用户媒体）
+                            and not plow.startswith(root_low)
+                            and not plow.startswith(data_low)):
+                        dirs.append(e.path)   # 跳过应用目录与用户数据目录（缓存/暂存/缩略图不是用户媒体）
                     continue
                 if e.is_file(follow_symlinks=False):
                     ext = os.path.splitext(e.name)[1].lower()
@@ -673,17 +676,30 @@ def save_index():
 
 
 def load_index():
+    # 启动清理：残留的导入暂存文件（上次未完成导入就退出的）——移到系统回收站或直接删
+    try:
+        if os.path.isdir(STAGING_DIR):
+            for b in os.listdir(STAGING_DIR):
+                bd = os.path.join(STAGING_DIR, b)
+                if os.path.isdir(bd):
+                    shutil.rmtree(bd, ignore_errors=True)
+    except OSError:
+        pass
     if not os.path.exists(INDEX_FILE):
         return 0
     try:
         with open(INDEX_FILE, encoding="utf-8") as f:
             data = json.load(f)
+        staging_low = STAGING_DIR.lower()
         with LOCK:
             kept = 0
             for it in data:
                 # 清洗历史误判：.ts 源码不是视频
                 if it.get("ext") == "ts" and it.get("type") == "video" \
                         and not _looks_like_mpeg_ts(it.get("path", "")):
+                    continue
+                # 清洗：导入暂存区的文件不属于用户媒体库
+                if it.get("path", "").lower().startswith(staging_low):
                     continue
                 state["items"][it["id"]] = it
                 kept += 1
@@ -768,8 +784,9 @@ def _watch_loop():
         changed = False
         for path, kind in batch.items():
             try:
-                if path.lower().startswith(ROOT.lower()):
-                    continue          # 忽略本应用自己的缓存文件
+                plow = path.lower()
+                if plow.startswith(ROOT.lower()) or plow.startswith(DATA_DIR.lower()):
+                    continue          # 忽略应用自身目录与用户数据目录（含导入暂存区）
                 if os.path.splitext(path)[1].lower() not in MEDIA_EXTS:
                     continue
                 iid = item_id(path)
@@ -1419,6 +1436,20 @@ def api_reveal():
     if not p or not os.path.isfile(p):
         abort(404)
     subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+    return jsonify(ok=True)
+
+
+@app.route("/api/open_default", methods=["POST"])
+def api_open_default():
+    """用系统默认播放器/看图程序打开（HEVC 等浏览器不支持编码的兜底方案）。"""
+    data = request.get_json(force=True)
+    p = data.get("path") or ""
+    item = state["items"].get(data.get("id", ""))
+    if item:
+        p = item["path"]
+    if not p or not os.path.isfile(p):
+        abort(404)
+    os.startfile(os.path.normpath(p))        # noqa: 系统默认关联程序
     return jsonify(ok=True)
 
 

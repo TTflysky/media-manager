@@ -922,7 +922,19 @@ function require_dir(p) {
   return i > 0 ? p.slice(0, i) : p;
 }
 function noprev(stage, it) {
-  stage.innerHTML = `<div class="noprev">${I[it.type === "image" ? "photo" : "film"]}<span class="bigext">${esc((it.ext || "").toUpperCase())}</span><span>此格式无法在线预览</span></div>`;
+  const isVideo = it.type === "video";
+  const hint = isVideo
+    ? "此视频编码浏览器不支持（常见于 HEVC/H.265 大疆原片）"
+    : "此格式无法在线预览";
+  stage.innerHTML = `<div class="noprev">${I[isVideo ? "film" : "photo"]}` +
+    `<span class="bigext">${esc((it.ext || "").toUpperCase())}</span>` +
+    `<span>${hint}</span>` +
+    `<button class="btn" id="ql-open-default" style="margin-top:10px">用系统播放器打开</button></div>`;
+  const btn = stage.querySelector("#ql-open-default");
+  if (btn) btn.addEventListener("click", async () => {
+    await jpost("/api/open_default", { id: it.id, path: it.path });
+    toast("已用系统默认程序打开");
+  });
 }
 function fmtDur(s) {
   s = Math.round(s);
