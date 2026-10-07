@@ -1506,6 +1506,36 @@ async function checkUpdateFlow() {
   }, 1200);
 }
 
+/* ---------------- 窗口拖拽（手动实现：无边框/最大化都能拖） ---------------- */
+(function initDrag() {
+  if (!window.desktop || !window.desktop.dragStart) return;   // 浏览器模式不启用
+  const bar = $("#titlebar");
+  if (!bar) return;
+  let dragging = false;
+  const noDrag = (t) => t.closest(".traffic,.tbtn,.seg,#searchwrap,#sortmenu,#scanpill,button,input,select,textarea");
+
+  bar.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || noDrag(e.target)) return;
+    dragging = true;
+    window.desktop.dragStart(e.screenX, e.screenY);
+    e.preventDefault();
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    window.desktop.dragMove(e.screenX, e.screenY);
+  });
+  window.addEventListener("mouseup", () => {
+    if (!dragging) return;
+    dragging = false;
+    window.desktop.dragEnd();
+  });
+  // 双击顶栏最大化/还原（原有逻辑保留，但排除交互元素）
+  bar.addEventListener("dblclick", (e) => {
+    if (noDrag(e.target)) return;
+    shellCall("toggle_max_window");
+  });
+})();
+
 /* ---------------- AI 助手对话 ---------------- */
 const chat = { msgs: [], busy: false, think: "off" };
 
@@ -1770,10 +1800,7 @@ function initIcons() {
   $(".tl.red").addEventListener("click", () => shellCall("close_window"));
   $(".tl.yellow").addEventListener("click", () => shellCall("min_window"));
   $(".tl.green").addEventListener("click", () => shellCall("toggle_max_window"));
-  $("#titlebar").addEventListener("dblclick", (e) => {
-    if (e.target.closest(".traffic,.tbtn,.seg,#searchwrap,#sortmenu,input,button")) return;
-    shellCall("toggle_max_window");
-  });
+
   $("#ql-prev").innerHTML = I.chevL;
   $("#ql-next").innerHTML = I.chevR;
 }

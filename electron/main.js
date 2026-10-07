@@ -184,6 +184,37 @@ ipcMain.on("win-control", (e, cmd) => {
   else if (cmd === "max") win.isMaximized() ? win.unmaximize() : win.maximize();
 });
 
+// ---------------- 手动拖拽（无边框 + 最大化都能拖） ----------------
+let dragState = null;
+
+ipcMain.on("drag-start", (e, { screenX, screenY }) => {
+  if (!win) return;
+  if (win.isMaximized()) {
+    // 最大化时开始拖动：先还原，并把窗口按鼠标相对位置摆好，视觉无跳变
+    const b = win.getBounds();
+    const relX = Math.min(1, Math.max(0, screenX / Math.max(b.width, 1)));
+    win.unmaximize();
+    const nb = win.getBounds();
+    const newX = Math.round(screenX - nb.width * relX);
+    const newY = Math.round(screenY - 26);
+    win.setBounds({ x: newX, y: newY, width: nb.width, height: nb.height });
+    dragState = { ox: newX, oy: newY, sx: screenX, sy: screenY };
+    return;
+  }
+  const b = win.getBounds();
+  dragState = { ox: b.x, oy: b.y, sx: screenX, sy: screenY };
+});
+
+ipcMain.on("drag-move", (e, { screenX, screenY }) => {
+  if (!win || !dragState) return;
+  win.setBounds({
+    x: Math.round(dragState.ox + (screenX - dragState.sx)),
+    y: Math.round(dragState.oy + (screenY - dragState.sy)),
+  });
+});
+
+ipcMain.on("drag-end", () => { dragState = null; });
+
 // 任务栏/托盘角标挂载：显式注册 AppUserModelID（无边框窗口在 Win11 的已知问题）
 app.setAppUserModelId("com.mediahub.app");
 
