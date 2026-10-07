@@ -82,7 +82,6 @@ function createWindow() {
     minHeight: 680,
     frame: false,                       // 无边框：mac 红绿灯就是唯一的窗口控制
     roundedCorners: false,              // 关闭圆角（新版本 Electron 生效）
-    show: false,                        // 就绪后再显示，避免白/报错窗口
     backgroundColor: "#f5f5f7",
     icon: path.join(__dirname, "icon.ico"),
     webPreferences: {
@@ -93,20 +92,8 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.loadURL(URL_);
-  // 首页数据真正可交互后再亮窗口（did-finish-load + 首个 status 200 双确认）
-  win.webContents.on("did-finish-load", async () => {
-    try {
-      const ok = await new Promise((res) => {
-        const req = http.get(URL_ + "/api/status", (r) => res(r.statusCode === 200));
-        req.on("error", () => res(false));
-        req.setTimeout(3000, () => { req.destroy(); res(false); });
-      });
-      if (ok && win && !win.isDestroyed()) win.show();
-    } catch (e) {
-      if (win && !win.isDestroyed()) win.show();
-    }
-  });
   win.once("ready-to-show", () => {
+    win.show();                          // 立即可见：绝不出现"看不见关不掉"的窗口
     hardenWindowChrome();
     setTimeout(hardenWindowChrome, 1500);   // 窗口句柄就绪后再补一次
   });
@@ -149,10 +136,34 @@ ipcMain.on("win-control", (e, cmd) => {
   else if (cmd === "max") win.isMaximized() ? win.unmaximize() : win.maximize();
 });
 
-app.whenReady().then(async () => {
-  await ensureServer();
-  createWindow();
-});
+// 单实例锁：重复启动时聚焦已有窗口并退出新进程（杜绝双实例互相打架）
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    // 窗口先出来（用户立刻看到应用），服务在后台并行拉起；页面自带加载提示
+    createWindow();
+    await ensureServer();
+    if (win && !win.isDestroyed()) win.reload();   // 服务就绪后刷新到正常界面
+  });
+
+  // 渲染/主进程崩溃不让窗口无声消失：重建窗口
+  process.on("uncaughtException", (err) => {
+    try { require("fs").appendFileSync(path.join(__dirname, "shell-crash.log"),
+      new Date().toISOString() + " " + (err && err.stack || err) + "\n"); } catch (e) {}
+    if (win && !win.isDestroyed()) return;
+    try { createWindow(); } catch (e) {}
+  });
+}
 
 app.on("before-quit", () => {
   quitting = true;
