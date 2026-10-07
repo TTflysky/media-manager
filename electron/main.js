@@ -1,16 +1,18 @@
 // 资料管家 MediaHub — 桌面壳
 // 职责：拉起内置后端服务（PyInstaller MediaHubServer.exe），用无边框窗口加载界面，
 //       mac 红绿灯通过 IPC 控制窗口（关闭/最小化/最大化）。
-const { app, BrowserWindow, ipcMain } = require("electron");
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage } = require("electron");
 const { spawn } = require("child_process");
 const http = require("http");
 const path = require("path");
+const fs = require("fs");
 
 const PORT = 8765;
 const URL_ = "http://127.0.0.1:" + PORT;
 let win = null;
+let tray = null;
 let serverProc = null;
-let quitting = false;
+let quitting = false;      // 用户主动退出（红绿灯关闭 = 退出；点 X 也退，托盘提供"隐藏到托盘"）
 
 function serverExe() {
   // 打包后：resources/server/MediaHubServer.exe；开发：electron/server-bin/
@@ -74,6 +76,45 @@ async function ensureServer() {
   }
 }
 
+function createTray() {
+  if (tray) return;
+  const iconPath = path.join(__dirname, "tray.png");
+  let img = nativeImage.createFromPath(iconPath);
+  if (img.isEmpty()) img = nativeImage.createFromPath(path.join(__dirname, "icon.ico"));
+  tray = new Tray(img.resize({ width: 16, height: 16 }));
+  const menu = Menu.buildFromTemplate([
+    { label: "打开资料管家", click: () => showWin() },
+    { type: "separator" },
+    { label: "重新扫描所有磁盘", click: () => {
+        try { http.get(URL_ + "/api/scan"); } catch (e) {}
+        showWin();
+      } },
+    { label: "清空数据缓存（缩略图）", click: () => {
+        showWin();
+      } },
+    { type: "separator" },
+    { label: "退出资料管家", click: () => { quitting = true; killServer(); app.quit(); } },
+  ]);
+  tray.setToolTip("资料管家 MediaHub — 在后台运行，双击打开");
+  tray.setContextMenu(menu);
+  tray.on("double-click", () => showWin());
+  tray.on("click", () => showWin());
+}
+
+function showWin() {
+  if (!win || win.isDestroyed()) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function killServer() {
+  if (serverProc) {
+    try { serverProc.kill(); } catch (e) {}
+    serverProc = null;
+  }
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1560,
@@ -98,6 +139,11 @@ function createWindow() {
     try { win.setAppDetails && win.setAppDetails({ appId: "com.mediahub.app" }); } catch (e) {}
     hardenWindowChrome();
     setTimeout(hardenWindowChrome, 1500);   // 窗口句柄就绪后再补一次
+  });
+  win.on("close", (e) => {
+    if (quitting) return;                 // 真退出流程，不拦截
+    e.preventDefault();
+    win.hide();                           // 关闭 = 隐藏到系统托盘（后台继续索引/监听）
   });
   win.on("closed", () => { win = null; });
 }
@@ -157,6 +203,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     // 窗口先出来（用户立刻看到应用），服务在后台并行拉起；页面自带加载提示
     createWindow();
+    createTray();
     await ensureServer();
     if (win && !win.isDestroyed()) win.reload();   // 服务就绪后刷新到正常界面
   });
@@ -172,17 +219,15 @@ if (!gotLock) {
 
 app.on("before-quit", () => {
   quitting = true;
-  if (serverProc) {
-    try { serverProc.kill(); } catch (e) {}
-  }
+  killServer();
 });
 
 app.on("window-all-closed", () => {
-  quitting = true;
-  if (serverProc) {
-    try { serverProc.kill(); } catch (e) {}
+  // 托盘常驻模式下不自动退出；只有托盘菜单"退出"或 quitting 才结束
+  if (quitting) {
+    killServer();
+    app.quit();
   }
-  app.quit();
 });
 
 // 兜底：正常退出信号之外，确保没有残留的后端进程占用 8765（僵尸实例是卡死根源）

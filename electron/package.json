@@ -15,7 +15,9 @@
     "files": [
       "main.js",
       "preload.js",
-      "package.json"
+      "package.json",
+      "tray.png",
+      "icon.ico"
     ],
     "extraResources": [
       {
