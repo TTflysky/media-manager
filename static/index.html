@@ -45,6 +45,8 @@
         <div class="flex1"></div>
         <button class="btn primary" id="btn-import" title="导入图片/视频，也可以直接拖进窗口"></button>
         <input id="import-input" type="file" multiple accept="image/*,video/*" class="hidden">
+        <button class="btn" id="btn-selectall" title="全选当前视图的全部匹配项（快捷方式：Shift 连选、Ctrl 点选、空白处拖动框选、Esc 取消选择）">全选</button>
+        <button class="btn" id="btn-invert" title="反选：已选中的取消，未选中的选中">反选</button>
         <button class="btn" id="btn-copy" title="复制 (Ctrl+C)"></button>
         <button class="btn" id="btn-cut" title="剪切 (Ctrl+X)"></button>
         <button class="btn" id="btn-paste" title="粘贴 (Ctrl+V)"></button>
@@ -66,6 +68,7 @@
       <div class="chat-head">
         <b>✨ AI 助手</b>
         <span class="flex1"></span>
+        <button class="cbtn" id="chat-export" title="导出对话记录为 Markdown（.md）">📄</button>
         <button class="cbtn" id="chat-clear" title="清空对话">🧹</button>
         <button class="cbtn" id="chat-close" title="收起对话栏">✕</button>
       </div>

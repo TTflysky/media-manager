@@ -834,3 +834,26 @@ body.native #win {
   font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
 }
 .duploading { padding: 30px 0; text-align: center; color: var(--text2); font-size: 13px; }
+
+/* ---------------- AI 对话：复制按钮 / 导出结果 ---------------- */
+/* 气泡右上角的「复制」：平时隐身，鼠标移到气泡上才浮现 */
+.bubble { position: relative; }
+.bubble .bubcopy {
+  position: absolute; top: 3px; right: 5px;
+  border: none; border-radius: 6px; padding: 2px 6px;
+  background: rgba(0, 0, 0, .06); color: var(--text3);
+  font-size: 11px; line-height: 1.5; cursor: pointer;
+  opacity: 0; transition: opacity .12s;
+}
+.bubble:hover .bubcopy { opacity: 1; }
+.bubble .bubcopy:hover { background: rgba(0, 0, 0, .16); color: var(--text); }
+.bubble.user .bubcopy { background: rgba(255, 255, 255, .22); color: #fff; }
+.bubble.user .bubcopy:hover { background: rgba(255, 255, 255, .36); color: #fff; }
+/* 导出对话记录的结果条 */
+.bubble.export {
+  align-self: stretch; max-width: 100%;
+  background: rgba(52, 199, 89, .09); border: 1px solid rgba(52, 199, 89, .38);
+  color: #1d6b33; font-size: 12px; border-radius: 10px;
+}
+.bubble.export .chat-openfolder { color: #0a7d33; font-weight: 600; cursor: pointer; text-decoration: underline; }
+.bubble.export .chat-openfolder:hover { opacity: .8; }

@@ -564,19 +564,17 @@ async function loadHome() {
 
 /* ---- 分类视图 ---- */
 const VIEWMAP = { photos: "image", videos: "video", tag: "tag", others: "all_others" };   // 前端模式 -> 后端 view 参数
-async function loadItems(v, offset) {
+// 当前视图对应的查询串（不含 limit/offset）：列表加载与「全选全部匹配项」共用同一套条件，
+// 保证全选选到的就是用户眼前这批结果（含侧栏筛选、搜索、排序、范围）
+function itemsQuery(v) {
   const vm = VIEWMAP[v.mode] || v.mode;
   const others = v.mode === "others" ? "&others=1" : "";
   // 联动筛选链：收藏区选的类型（照片/视频/全部）作为第一条件，加上大小/日期/时间依据
   const scope = v.mode === "filtered"
     ? (state.filters._scope || "")
     : (v.mode === "photos" ? "photos" : v.mode === "videos" ? "videos" : "");
-  const map = { photos: "image", videos: "video" };
   let useView = vm, useKey = encodeURIComponent(v.key || "");
-  if (v.mode === "filtered") {
-    useView = "all";
-    useKey = "";
-  } else if (v.mode === "photos" || v.mode === "videos") {
+  if (v.mode === "filtered" || v.mode === "photos" || v.mode === "videos") {
     useView = "all";
     useKey = "";
   }
@@ -584,7 +582,11 @@ async function loadItems(v, offset) {
   const f = state.filters;
   const combo = `&fext=${encodeURIComponent(f.ext || "")}&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "mtime")}`;
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
-  const data = await api(`/api/items?view=${useView}&key=${useKey}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${scopeParam}${combo}${extra}`);
+  return `view=${useView}&key=${useKey}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}${others}${scopeParam}${combo}${extra}`;
+}
+
+async function loadItems(v, offset) {
+  const data = await api(`/api/items?${itemsQuery(v)}&limit=${PAGE}&offset=${offset}`);
   state.total = data.total; state.sizeSum = data.size_sum;
   if (offset === 0) {
     state.flat = data.items;
@@ -795,6 +797,71 @@ function selectAll() {
   clearSel();
   state.flat.forEach((it) => state.sel.add(it.id));
   applySelClasses(); updateStatusbar();
+}
+
+// 特殊视图（主页/文件夹/重复文件）没走 /api/items，全选只能覆盖已加载的
+function selectAllFallback() {
+  const m = state.view.mode;
+  if (m === "folder") { selectAll(); return toast(`已全选本目录 ${state.sel.size} 项`); }
+  if (m === "home") return toast("主页是概览页，请先进入「照片 / 视频 / 所有项目」再全选");
+  if (m === "dups") return toast("重复文件请按分组逐组确认保留项");
+  toast("这里没有可全选的内容");
+}
+
+// 取「当前视图的全部匹配项」精简清单：已全部加载就用内存里的，否则向服务端要一次
+async function allMatchingItems() {
+  if (state.loaded >= state.total && state.flat.length) {
+    return { items: state.flat, total: state.total, truncated: false };
+  }
+  const d = await api(`/api/items?${itemsQuery(state.view)}&ids_only=1`);
+  return { items: d.items || [], total: d.total, truncated: !!d.truncated };
+}
+
+// 全选：覆盖当前视图的全部匹配项（不只是已加载的那几页），删图删视频不用一个个点
+async function selectAllMatching() {
+  const m = state.view.mode;
+  if (m === "home" || m === "folder" || m === "dups") return selectAllFallback();
+  if (!state.total) return toast("这个视图里没有可选择的项目");
+  try {
+    const d = await allMatchingItems();
+    clearSel();
+    d.items.forEach((it) => { state.idMap[it.id] = it; state.sel.add(it.id); });
+    applySelClasses(); updateStatusbar();
+    toast(d.truncated
+      ? `已选 ${state.sel.size} 项（共 ${d.total} 项，超过 20000 上限，建议先用侧栏筛选缩小范围）`
+      : `已全选 ${state.sel.size} 项`);
+  } catch (ex) {
+    toast("全选失败：" + (ex && ex.message || ex));
+  }
+}
+
+// 反选：当前视图全部匹配项里，选中的取消、未选中的选中
+async function invertSel() {
+  const m = state.view.mode;
+  if (m === "home" || m === "dups") return selectAllFallback();
+  if (m === "folder") {
+    if (!state.flat.length) return toast("这个目录里没有可选择的项目");
+    const before0 = state.sel.size;
+    state.flat.forEach((it) => {
+      state.idMap[it.id] = it;
+      state.sel.has(it.id) ? state.sel.delete(it.id) : state.sel.add(it.id);
+    });
+    applySelClasses(); updateStatusbar();
+    return toast(`反选完成：${before0} → ${state.sel.size} 项`);
+  }
+  if (!state.total) return toast("这个视图里没有可选择的项目");
+  try {
+    const d = await allMatchingItems();
+    const before = state.sel.size;
+    d.items.forEach((it) => {
+      state.idMap[it.id] = it;
+      state.sel.has(it.id) ? state.sel.delete(it.id) : state.sel.add(it.id);
+    });
+    applySelClasses(); updateStatusbar();
+    toast(`反选完成：${before} → ${state.sel.size} 项`);
+  } catch (ex) {
+    toast("反选失败：" + (ex && ex.message || ex));
+  }
 }
 function applySelClasses() {
   document.querySelectorAll("[data-id]").forEach((el) => {
@@ -1634,7 +1701,7 @@ async function checkUpdateFlow() {
 })();
 
 /* ---------------- AI 助手对话 ---------------- */
-const chat = { msgs: [], busy: false, think: "off" };
+const chat = { msgs: [], busy: false, think: "off", log: [] };   // log：完整记录（含工具调用），仅供导出用
 
 function showChatMenu(btn, items, onPick) {
   const menu = $("#chat-menu");
@@ -1716,9 +1783,43 @@ function chatAppend(cls, text) {
   } else {
     el.textContent = text;
   }
+  // 每条提问/回答右上角挂「复制」：不依赖选中文字，鼠标移上去才显形
+  if (/^(user|ai)/.test(cls) && cls.indexOf("typing") === -1) {
+    const btn = document.createElement("button");
+    btn.className = "bubcopy";
+    btn.type = "button";
+    btn.textContent = "复制";
+    btn.title = "复制这条内容";
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const ok = await copyText(text);
+      toast(ok ? "已复制这条内容" : "复制失败，请手动选中文字后按 Ctrl+C");
+    });
+    el.appendChild(btn);
+  }
   box.appendChild(el);
   box.scrollTop = box.scrollHeight;
   return el;
+}
+
+// 写剪贴板：优先 Clipboard API（http://127.0.0.1 属安全上下文），失败退回 execCommand
+async function copyText(s) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(s);
+      return true;
+    }
+  } catch (e) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = s;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch (e) { return false; }
 }
 
 function updateChatMeta() {
@@ -1752,6 +1853,7 @@ async function chatSend() {
   ta.style.height = "auto";
   chat.msgs.push({ role: "user", content: text });
   chatAppend("user", text);
+  chat.log.push({ role: "user", text, ts: Date.now() });
   chat.busy = true;
   setChatBusy(true);
   const typing = chatAppend("typing", "正在思考…");
@@ -1765,7 +1867,9 @@ async function chatSend() {
     typing.remove();
     (r.steps || []).forEach((s) => {
       const a = s.args || {};
-      chatAppend("tool", `🔧 ${s.tool}${a.q ? "：" + a.q : a.path ? "：" + a.path : ""} → ${(s.summary || "").split("\n")[0].slice(0, 80)}`);
+      const line = `🔧 ${s.tool}${a.q ? "：" + a.q : a.path ? "：" + a.path : ""} → ${(s.summary || "").split("\n")[0].slice(0, 80)}`;
+      chatAppend("tool", line);
+      chat.log.push({ role: "tool", text: line, tool: s.tool, args: a, summary: s.summary || "", ts: Date.now() });
     });
     // 主视图同步（从严 → 只响应明确的主操作，避免 AI 劫持用户筛选）：
     // - search_files：只在对话栏展示，不写搜索框、不导航（用户可点工具条里的"打开"按钮才跳转）
@@ -1781,6 +1885,7 @@ async function chatSend() {
     } catch (e) {}
     chat.msgs.push({ role: "assistant", content: r.reply });
     chatAppend("ai", r.reply);
+    chat.log.push({ role: "assistant", text: r.reply, ts: Date.now() });
   } catch (ex) {
     typing.remove();
     const msg = String(ex && ex.message || ex);
@@ -1790,6 +1895,7 @@ async function chatSend() {
                  "（本次查询历史已保留，直接重发即可继续）";
     }
     chatAppend("ai err", "⚠️ " + friendly);
+    chat.log.push({ role: "error", text: friendly, ts: Date.now() });
   }
   chat.busy = false;
   setChatBusy(false);
@@ -1798,9 +1904,82 @@ async function chatSend() {
 
 function chatClear() {
   chat.msgs = [];
+  chat.log = [];
   const box = $("#chat-msgs");
   box.innerHTML = '<div class="chat-hint">跟我说话就能找文件、做整理。试试：「找最大的 10 个视频」「最近 7 天的截图有哪些」「把 D 盘下载里的重复图删掉」<br>开启「允许电脑操作」后我可以直接执行搜索、定位、移动和删除。</div>';
   updateChatMeta();
+}
+
+/* ---------------- 对话导出（Markdown） ---------------- */
+function fmtTs(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// 把整段对话（含每次工具调用的参数与结果）拼成 Markdown
+function buildChatMD() {
+  const ai = (state.settings && state.settings.ai) || {};
+  const out = ["# 资料管家 · AI 助手对话记录", ""];
+  out.push("| 项目 | 内容 |", "| --- | --- |");
+  out.push(`| 导出时间 | ${fmtTs(Date.now())} |`);
+  out.push(`| 应用版本 | ${state.appVersion || "-"} |`);
+  out.push(`| 模型 | ${ai.model || "未配置"} |`);
+  out.push(`| 记录条数 | ${chat.log.length} |`);
+  out.push("");
+  const roleName = { user: "🧑 我", assistant: "🤖 AI 助手", tool: "🔧 工具调用", error: "⚠️ 出错" };
+  chat.log.forEach((m) => {
+    out.push("---", "", `## ${roleName[m.role] || m.role}　\`${fmtTs(m.ts)}\``, "");
+    if (m.role === "tool" && m.tool && m.tool !== "export") {
+      out.push(`**工具**：\`${m.tool}\``, "");
+      out.push("**参数**：", "", "```json", JSON.stringify(m.args || {}, null, 2), "```", "");
+      out.push("**结果**：", "", "```text", (m.summary || "").trim(), "```", "");
+    } else {
+      out.push((m.text || "").trim(), "");
+    }
+  });
+  out.push("---", "", "> 由资料管家 MediaHub 导出");
+  return out.join("\n");
+}
+
+// 导出结果条：展示落盘路径 + 可点「在资源管理器中定位」
+function showExportResult(path, chars) {
+  const box = $("#chat-msgs");
+  const hint = box.querySelector(".chat-hint");
+  if (hint) hint.remove();
+  const el = document.createElement("div");
+  el.className = "bubble export";
+  el.innerHTML = `📄 已导出对话记录：${chat.log.length} 条 / ${chars} 字符<br>` +
+    `<code class="pathcode"><span class="chat-openfolder" data-reveal="${esc(path)}">${esc(path)}</span></code><br>` +
+    `点上面的路径可在资源管理器中定位`;
+  box.appendChild(el);
+  box.scrollTop = box.scrollHeight;
+  chat.log.push({ role: "tool", tool: "export", text: "已导出对话记录：" + path, args: {}, summary: path, ts: Date.now() });
+  updateChatMeta();
+}
+
+async function chatExport() {
+  if (!chat.log.length) return toast("还没有对话内容可以导出");
+  const md = buildChatMD();
+  const stamp = fmtTs(Date.now()).replace(/[^0-9]/g, "").slice(0, 14);
+  const filename = `资料管家-AI对话-${stamp}.md`;
+  try {
+    const r = await jpost("/api/chat/export", { markdown: md, filename });
+    showExportResult(r.path, md.length);
+    toast("已导出 Markdown：" + r.path);
+  } catch (ex) {
+    // 服务端写盘失败时退回浏览器下载，至少别让内容丢了
+    try {
+      const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast("已通过浏览器下载导出");
+    } catch (e2) {
+      toast("导出失败：" + (ex && ex.message || ex));
+    }
+  }
 }
 
 /* ---------------- 排序菜单 / 搜索 / 布局 ---------------- */
@@ -1882,6 +2061,7 @@ function updateStatusbar() {
   $("#btn-paste").disabled = !state.clip.action;
   $("#btn-rename").disabled = state.sel.size !== 1;
   $("#btn-copy").disabled = $("#btn-cut").disabled = $("#btn-del").disabled = !state.sel.size;
+  $("#btn-selectall").disabled = $("#btn-invert").disabled = !state.total;
 }
 
 /* ---------------- 初始化 ---------------- */
@@ -1995,6 +2175,9 @@ function bindGlobal() {
     e.target.style.height = Math.min(e.target.scrollHeight, 150) + "px";
   });
   $("#chat-clear").addEventListener("click", chatClear);
+  $("#chat-export").addEventListener("click", chatExport);
+  $("#btn-selectall").addEventListener("click", selectAllMatching);
+  $("#btn-invert").addEventListener("click", invertSel);
   $("#chat-attach").addEventListener("click", () => $("#import-input").click());
   $("#chat-think").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -2022,6 +2205,13 @@ function bindGlobal() {
   $("#btn-chat").addEventListener("click", () => toggleChat());
   $("#chat-close").addEventListener("click", () => toggleChat(false));
   $("#chat-msgs").addEventListener("click", (e) => {
+    const rv = e.target.closest("[data-reveal]");
+    if (rv) {
+      jpost("/api/reveal", { path: rv.dataset.reveal })
+        .then(() => toast("已在资源管理器中定位"))
+        .catch((ex) => toast("打开失败：" + (ex && ex.message || ex)));
+      return;
+    }
     const pl = e.target.closest(".plink");
     if (!pl) return;
     const p = (pl.dataset.path || "").replace(/[\\/]+$/, "");
@@ -2110,6 +2300,11 @@ function bindGlobal() {
       return;                      // 输入框内不打断输入（聊天框/搜索框的 Ctrl+C/V 属正常编辑）
     }
     const ctrl = e.ctrlKey || e.metaKey;
+    // 有文字被选中、或焦点在 AI 对话栏里时，把 Ctrl+C / X / A / V 交还浏览器原生行为。
+    // 否则「复制」会被下面的 doClip 抢走并 preventDefault —— 这正是复制不了 AI 回答的原因。
+    const tsel = window.getSelection();
+    const hasText = !!(tsel && !tsel.isCollapsed && String(tsel).trim());
+    if (ctrl && (hasText || (e.target.closest && e.target.closest("#aichat")))) return;
     if (ql.open) {
       if (e.key === "ArrowLeft") qlNav(-1);
       if (e.key === "ArrowRight") qlNav(1);

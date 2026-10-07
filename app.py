@@ -234,12 +234,15 @@ def _ai_url_candidates(cfg, kind):
             return [p]
         p = p.lstrip("/")
         if p:
-            paths.append(p)
             first, _, rest = p.partition("/")
+            # base 已经带了同样的前缀（如 base=/v1 而路径也是 /v1/...）→ 去重后的地址要排前面，
+            # 否则每次都要先撞一个 404 再回退，白等一个来回
             if rest and base.lower().endswith("/" + first.lower()):
-                paths.append(rest)            # base 已含该前缀（如 /v1），去重
+                paths.append(rest)
+            paths.append(p)
             if first.lower() == "v1":
-                paths.append(rest or "models")
+                if rest:
+                    paths.append(rest)
             else:
                 dp = default_path[0 if kind == "models" else 1]
                 paths.append(dp)
@@ -1157,6 +1160,16 @@ def api_items():
     if fdate:
         tkey = "mtime" if ftime == "mtime" else "ctime"
         out = [i for i in out if dbucket(i, tkey)[0] == fdate]
+    # 供「全选」用：一次拿回整个结果集的精简清单（去掉冗余字段）。
+    # 上限 20000 条，避免超大结果把浏览器和一次删除请求撑爆。
+    if request.args.get("ids_only") == "1":
+        cap = 20000
+        return jsonify(total=len(out), truncated=len(out) > cap,
+                       size_sum=sum(x["size"] for x in out),
+                       items=[{"id": i["id"], "name": i["name"], "path": i["path"],
+                               "size": i["size"], "type": i["type"], "ext": i.get("ext"),
+                               "mtime": i.get("mtime"), "ctime": i.get("ctime")}
+                              for i in out[:cap]])
     page = out[offset:offset + limit]
     return jsonify(total=len(out), size_sum=sum(x["size"] for x in out),
                    items=page)
@@ -1532,7 +1545,7 @@ def api_reveal_path():
 
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.3.5"
 RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
 # 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")
@@ -2223,19 +2236,43 @@ def _scan_edit_drafts():
     return found
 
 
+def _fix_lone_backslashes(s):
+    """把非法的单反斜杠修成 JSON 合法写法（\\\\），已经是 \\\\ 或 \\" 的原样保留。
+
+    模型写 Windows 路径常用单反斜杠（"K:\\素材\\2026\\a.mp4"），这在 JSON 里非法。
+    旧实现那句正则少写了一个反斜杠（r'\\(?!...' 而不是 r'\\\\(?!...'），修复形同虚设，
+    于是劣化到 ast.literal_eval —— 而 Python 会把 "\\2026" 当八进制转义、把 "\\t" 当制表符，
+    路径被改成乱字符后工具只能报「文件不存在」，表现出来就是「让 AI 办事它办不到」。
+    这里的取舍：工具参数以路径为主，单反斜杠一律按字面量处理。
+    """
+    out = []
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n and s[i + 1] in ("\\", '"'):
+            out.append(c)                  # 已经写对的 \\ 或 \" 保持不变
+            out.append(s[i + 1])
+            i += 2
+            continue
+        out.append("\\\\" if c == "\\" else c)
+        i += 1
+    return "".join(out)
+
+
 def _dsml_json(frag):
-    """解析 DSML parameter 里的 JSON；Windows 单反斜杠路径等非法转义自动修复。"""
+    """解析工具调用参数里的 JSON；Windows 单反斜杠路径等非法转义自动修复。"""
     try:
         return json.loads(frag)
     except Exception:
         pass
+    fixed = _fix_lone_backslashes(frag)
     try:
-        return json.loads(re.sub(r'\(?![\/"bfnrtu])', r'\\', frag))
+        return json.loads(fixed)
     except Exception:
         pass
     try:
         import ast
-        return ast.literal_eval(frag)
+        return ast.literal_eval(fixed)
     except Exception:
         return {}
 
@@ -2280,7 +2317,9 @@ def _extract_action(content):
                     try:
                         obj = json.loads(frag)
                     except Exception:
-                        break
+                        # 模型常把 Windows 路径写成单反斜杠（"K:\素材\a.mp4"），严格 JSON 会解析失败。
+                        # 复用 DSML 那套容错解析，否则整条动作会被静默丢掉 —— 表现就是「让它办事它没反应」
+                        obj = _dsml_json(frag)
                     if isinstance(obj, dict) and "tool" in obj:
                         return obj
                     break
@@ -2366,6 +2405,53 @@ def _ai_chat_messages(cfg, msgs):
         except Exception as ex:
             last_err = ex
     raise last_err or RuntimeError("无可用请求地址")
+
+
+# ---------------------------------------------------------------- AI 对话导出
+
+def _export_dirs():
+    """候选导出目录（按优先级）。
+
+    杀软的「受控文件夹访问」或组策略会拦未签名程序写「文档/桌面」，
+    所以逐级回退，第一个真能写进去的胜出；可用 MEDIAHUB_EXPORT_DIR 直接指定。
+    """
+    env = (os.environ.get("MEDIAHUB_EXPORT_DIR") or "").strip()
+    if env:
+        return [os.path.abspath(env)]
+    home = os.path.expanduser("~")
+    dirs = [os.path.join(home, "Documents", "资料管家导出"),
+            os.path.join(home, "Desktop", "资料管家导出")]
+    drive = str(_settings.get("library_drive") or "").strip()
+    libname = str(_settings.get("library_name") or "资料库").strip() or "资料库"
+    if drive:
+        if len(drive) == 1:
+            drive += ":"
+        dirs.append(os.path.join(drive + os.sep, libname, "资料管家导出"))
+    dirs.append(os.path.join(DATA_DIR, "exports"))
+    return dirs
+
+
+@app.route("/api/chat/export", methods=["POST"])
+def api_chat_export():
+    """把 AI 助手的对话记录写成 Markdown 文件，返回最终落盘的完整路径。"""
+    data = request.get_json(force=True) or {}
+    md = data.get("markdown") or ""
+    if not md.strip():
+        return jsonify(ok=False, error="对话记录为空"), 400
+    name = safe_name(data.get("filename") or "AI对话记录", "AI对话记录")
+    if not name.lower().endswith(".md"):
+        name += ".md"
+    last_err = None
+    for outdir in _export_dirs():
+        try:
+            os.makedirs(outdir, exist_ok=True)
+            path = unique_path(os.path.join(outdir, name))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(md)
+            return jsonify(ok=True, path=path, dir=outdir)
+        except OSError as ex:
+            last_err = ex
+    return jsonify(ok=False, error="写入失败（所有候选目录都不可写）: %s" % last_err), 500
 
 
 # ---------------------------------------------------------------- 启动
