@@ -1069,10 +1069,22 @@ def api_filter_counts():
 
 @app.route("/api/home")
 def api_home():
-    recent = [i for i in get_sorted("all", "", "", "date", "desc") if is_mainstream(i)][:24]
-    big = [i for i in get_sorted("all", "", "", "size", "desc") if is_mainstream(i)][:24]
-    vids = [i for i in get_sorted("video", "", "", "date", "desc") if is_mainstream(i)][:24]
-    imgs = [i for i in get_sorted("image", "", "", "date", "desc") if is_mainstream(i)][:24]
+    # 主页按"常见格式优先"展示：照片条 = JPEG/PNG，视频条 = MP4/MOV（用户指定）
+    PHOTO_PREF = {"jpg", "jpeg", "png"}
+    VIDEO_PREF = {"mp4", "mov"}
+
+    def pick(pool, prefer):
+        pool = pool[:240]                                     # 取候选池
+        first = [i for i in pool if i["ext"].lower() in prefer]
+        rest = [i for i in pool if i["ext"].lower() not in prefer]
+        return (first + rest)[:24]
+
+    recent = [i for i in get_sorted("all", "", "", "date", "desc") if is_mainstream(i)][:240]
+    big = [i for i in get_sorted("all", "", "", "size", "desc") if is_mainstream(i)][:240]
+    vids_all = [i for i in get_sorted("video", "", "", "date", "desc") if is_mainstream(i)]
+    imgs_all = [i for i in get_sorted("image", "", "", "date", "desc") if is_mainstream(i)]
+    vids = pick(vids_all, VIDEO_PREF)
+    imgs = pick(imgs_all, PHOTO_PREF)
     with LOCK:
         total, total_size = len(state["items"]), 0
         for it in state["items"].values():

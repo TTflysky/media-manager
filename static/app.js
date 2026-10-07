@@ -538,6 +538,7 @@ async function loadHome() {
   hideEmpty();
   $("#homeview").innerHTML = html || "";
   $("#homeview").classList.remove("hidden");
+  $("#homeview").querySelectorAll("img[data-src]").forEach(enqueueThumb);   // 主页横条缩略图入队
   bindPool();
   // 每个横条单独绑定（注意：homeview 的第一个子元素是拖入池，不能用 children[si] 定位横条，会整体错位一格）
   const stripEls = $("#homeview").querySelectorAll(".strip");
@@ -602,18 +603,30 @@ async function loadItems(v, offset) {
 // 后续 API 请求（翻页/筛选）排队等待，页面出现"仍在加载"假死
 const thumbQueue = { q: [], running: 0, MAX: 6 };
 function enqueueThumb(img) {
+  if (!img || img.dataset.queued === "1") return;
+  img.dataset.queued = "1";
   thumbQueue.q.push(img);
   pumpThumbs();
 }
 function pumpThumbs() {
   while (thumbQueue.running < thumbQueue.MAX && thumbQueue.q.length) {
     const img = thumbQueue.q.shift();
-    if (!img || !img.isConnected) { continue; }
+    if (!img || !img.isConnected) { continue; }     // 已从 DOM 移除，跳过
+    if (!img.dataset.src) { continue; }
+    if (img.src && img.src !== location.href) { continue; }   // 已加载过
     thumbQueue.running++;
-    const done = () => { thumbQueue.running--; pumpThumbs(); };
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      thumbQueue.running--;
+      pumpThumbs();
+    };
     img.addEventListener("load", done, { once: true });
     img.addEventListener("error", done, { once: true });
     img.src = img.dataset.src;
+    // 兜底：8 秒未响应则释放名额（超时后加载完成仍会触发 load，但 settled 已防重入）
+    setTimeout(done, 8000);
   }
 }
 
@@ -725,6 +738,7 @@ function renderFolder(data) {
     list.innerHTML = listHead() + listDirs + listFiles;
   }
   bindMediaEvents();
+  grid.querySelectorAll("img[data-src]").forEach(enqueueThumb);
   grid.querySelectorAll(".dircard").forEach((el) => {
     el.addEventListener("click", () => navigate({ mode: "folder", path: el.dataset.path, label: el.dataset.path }));
     bindDropTarget(el, () => el.dataset.path);
