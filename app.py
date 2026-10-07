@@ -1513,6 +1513,23 @@ def api_open_default():
     return jsonify(ok=True)
 
 
+@app.route("/api/reveal_path", methods=["POST"])
+def api_reveal_path():
+    """在系统文件管理器中打开：文件 → 定位选中；目录 → 打开该目录。"""
+    data = request.get_json(force=True)
+    p = (data.get("path") or "").strip().strip('"')
+    if not p:
+        abort(400)
+    p = os.path.normpath(p)
+    if os.path.isfile(p):
+        subprocess.Popen(["explorer", "/select,", p])
+    elif os.path.isdir(p):
+        subprocess.Popen(["explorer", p])
+    else:
+        return jsonify(ok=False, error="路径不存在: " + p), 404
+    return jsonify(ok=True)
+
+
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
 APP_VERSION = "1.3.1"

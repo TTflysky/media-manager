@@ -1653,6 +1653,37 @@ function chatContext() {
   return parts.join("；");
 }
 
+/* AI 回复渲染：轻量 Markdown（标题/加粗/分隔线/列表）+ 路径可点击 */
+function renderAIReply(text) {
+  let html = esc(text);
+  // 1) DSML 残留标记 → 代码块
+  html = html.replace(/(&lt;\|?DSML\|[\s\S]*?&gt;)/g,
+    (m) => `<code class="dsml">${m}</code>`);
+  // 2) Markdown 先行：分隔线 / 标题 / 加粗（先做，避免与路径正则互相吃掉标记）
+  html = html.replace(/^[ 	]*---+[ 	]*$/gm, '<hr class="md-hr">');
+  html = html.replace(/^###\s+(.+)$/gm, '<div class="md-h3">$1</div>');
+  html = html.replace(/^##\s+(.+)$/gm, '<div class="md-h2">$1</div>');
+  html = html.replace(/^#\s+(.+)$/gm, '<div class="md-h1">$1</div>');
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  // 3) 路径占位符化（反引号内 + 裸路径一次性处理，避免重复包裹）
+  const paths = [];
+  const put = (p) => { paths.push(p); return String.fromCharCode(2) + (paths.length - 1) + String.fromCharCode(2); };
+  html = html.replace(/`([^`]+)`/g, (m, inner) => {
+    const t = inner.trim();
+    if (/^[A-Za-z]:[\\/]/.test(t)) return put(t.replace(/[（(【][^）)】]*$/, ""));
+    return '<code>' + inner + '</code>';
+  });
+  html = html.replace(/([A-Za-z]:[\\/][^\s'"<>，。；）】`<（(【]+)/g, (m) => put(m));
+  // 4) 占位符还原为可点击链接
+  html = html.replace(new RegExp(String.fromCharCode(2) + '([0-9]+)' + String.fromCharCode(2), 'g'), (m, i) => {
+    const p = paths[+i];
+    return '<code class="pathcode"><span class="plink" data-path="' + p + '">' + p + '</span></code>';
+  });
+  // 5) 列表符规范化
+  html = html.replace(/^(\s*)[-•*]\s+/gm, '$1· ');
+  return html;
+}
+
 function chatAppend(cls, text) {
   const box = $("#chat-msgs");
   const hint = box.querySelector(".chat-hint");
@@ -1660,16 +1691,7 @@ function chatAppend(cls, text) {
   const el = document.createElement("div");
   el.className = "bubble " + cls;
   if (cls.indexOf("ai") === 0 && cls.indexOf("err") === -1) {
-    // AI 回复中的文件路径 → 可点击链接（点击后主界面跳到所在文件夹）
-    let html = esc(text);
-    // DSML 残留标记 → 收进等宽代码块（可读、不撑破布局）
-    html = html.replace(/(&lt;\|?DSML\|[\s\S]*?&gt;)/g,
-      (m) => `<code class="dsml">${m}</code>`);
-    // AI 回复中的文件路径 → 可点击链接（点击后主界面跳到所在文件夹）
-    html = html.replace(
-      /([A-Za-z]:\[^\s"'<>，。；）】]+?)(?=[，。；）】\s]|$)/g,
-      (m) => `<span class="plink" data-path="${m}">${m}</span>`);
-    el.innerHTML = html;
+    el.innerHTML = renderAIReply(text);
   } else {
     el.textContent = text;
   }
@@ -1981,11 +2003,30 @@ function bindGlobal() {
   $("#chat-msgs").addEventListener("click", (e) => {
     const pl = e.target.closest(".plink");
     if (!pl) return;
-    const p = (pl.dataset.path || "").replace(/[\\\/]+$/, "");
+    const p = (pl.dataset.path || "").replace(/[\\/]+$/, "");
     if (!p) return;
+    // 点击路径 → 在客户端内定位（文件跳到所在文件夹并选中；目录直接进入）
     const dir = require_dir(p);
     navigate({ mode: "folder", path: dir, label: dir });
-    toast("已定位到 " + dir);
+    const isFile = /\.[A-Za-z0-9]{1,6}$/.test(p.split(/[\/]/).pop() || "");
+    if (isFile) {
+      // 进入目录后按名字高亮该文件
+      setTimeout(() => {
+        const name = p.split(/[\/]/).pop();
+        const el = [...document.querySelectorAll("#grid .card, #listview .lrow")]
+          .find((x) => (x.textContent || "").includes(name));
+        if (el) {
+          clearSel(); state.sel.add(el.dataset.id); state.anchor = 0;
+          applySelClasses(); updateStatusbar();
+          el.scrollIntoView({ block: "center" });
+          toast("已定位到 " + name);
+        } else {
+          toast("已打开文件夹");
+        }
+      }, 700);
+    } else {
+      toast("已进入文件夹");
+    }
   });
   $("#im-ai").innerHTML = I.ai + "AI 识别";
   $("#im-ai").addEventListener("click", aiSuggest);
