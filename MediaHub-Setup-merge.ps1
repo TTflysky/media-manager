@@ -213,6 +213,7 @@ if ($Parts.Count -gt 0) {
     }
     Write-Info "使用本地分卷 $($partPaths.Count) 份"
 } else {
+    Write-Info "Release 里的 *.partN.rar 不是真正的 RAR 压缩包（自定义 MHPART 分卷），用 WinRAR 打不开是正常的，本脚本会正确合并。"
     $rel = Resolve-Release $Tag
     Write-Info "版本：$($rel.tag_name)    $($rel.name)"
     $assets = @($rel.assets | Where-Object { $_.name -match '\.part\d+\.rar$' })

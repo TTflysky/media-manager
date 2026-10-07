@@ -1,33 +1,31 @@
 @echo off
+rem ---------------------------------------------------------------------------
+rem  MediaHub one-click installer  --  intentionally ASCII only.
+rem
+rem  Why ASCII: if this file ends up with LF-only line endings (for example it
+rem  was saved as a single "raw" file from the web UI), cmd.exe mis-parses
+rem  non-ASCII lines and floods the screen with
+rem  "is not recognized as an internal or external command".
+rem  Keeping this launcher pure ASCII makes it work with either line ending.
+rem  All Chinese messages are printed by MediaHub-Setup-merge.ps1.
+rem
+rem  Best practice: download the whole repo (Code / Download ZIP) or git clone,
+rem  so both files keep their correct line endings.
+rem ---------------------------------------------------------------------------
 chcp 65001 >nul
-title 安装 资料管家 MediaHub
+title MediaHub Installer
 cd /d "%~dp0"
-
-echo ============================================================
-echo   资料管家 MediaHub   一键安装
-echo   下载 Gitee 最新发布分卷 - 合并 - 校验 - 运行安装程序
-echo ============================================================
-echo.
-echo 说明：Gitee 单个附件上限 100MB，安装程序被切成两个分卷；
-echo       这两个 *.partN.rar 不是真正的 RAR，用 WinRAR 打不开，
-echo       本脚本会按 MHPART 格式正确合并还原。
-echo.
 
 set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PS%" set "PS=powershell"
 
+echo [MediaHub] downloading / merging / verifying the release package...
 "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0MediaHub-Setup-merge.ps1" %*
 set "RC=%ERRORLEVEL%"
 
 echo.
-if "%RC%"=="0" (
-  echo [完成] 安装程序已启动，按向导完成安装即可。
-) else (
-  echo [失败] 退出码 %RC%。请把上面的输出截图反馈给作者。
-  echo        也可参考 README 的「常见问题」手动处理。
-)
+if not "%RC%"=="0" echo [MediaHub] FAILED - exit code %RC%.  See messages above.
+if "%RC%"=="0" echo [MediaHub] installer launched. Follow the wizard to finish.
 echo.
 pause
-
-rem 把失败码透传出去，方便脚本/批处理调用时判断结果
 exit /b %RC%
