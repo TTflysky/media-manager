@@ -1883,6 +1883,7 @@ AI_ASSISTANT_SYSTEM = (
     '"since_days":1,"min_size_mb":50}}  搜索。since_days=只看最近N天创建的；min_size_mb=只看大于N MB的；'
     "默认自动排除缓存/临时目录\n"
     '{"tool":"list_dirs","args":{"path":"目录"}}  列出某目录下的子文件夹及各自的媒体数量，用于探索目录结构\n'
+    '{"tool":"edit_drafts","args":{}}  探测剪映/达芬奇的草稿（哪些视频被剪辑过）\n'
     '{"tool":"file_stats","args":{}}  媒体库总体统计\n'
     '{"tool":"recent_files","args":{"limit":10}}  最近添加\n'
     '{"tool":"largest_files","args":{"limit":10}}  占用空间最大\n'
@@ -1894,7 +1895,9 @@ AI_ASSISTANT_SYSTEM = (
     "2. 用户提到素材/视频类型 → 设置 type；素材类文件通常很大 → 配合 min_size_mb（航拍/相机素材建议 50 以上）；\n"
     "3. 不要凭空猜测文件名关键词去硬搜；先按时间/大小/类型缩小范围，结果为空就放宽条件；\n"
     "4. 需要了解用户的目录结构时用 list_dirs 逐层探索（比如从盘根开始），找到与描述吻合的文件夹再深入；\n"
-    "5. 拿到结果后用简洁中文总结（数量、大小、位置），引用文件时给出完整路径。"
+    "5. 拿到结果后用简洁中文总结（数量、大小、位置），引用文件时给出完整路径；\n"
+    "6. 用户问\"剪过的视频\"、\"剪辑过的素材\"、\"剪映/达芬奇项目\" → 先调 edit_drafts 拿草稿列表，"
+    "再按草稿名和时间匹配媒体库文件；剪映草稿内容已加密，不要尝试读取草稿内部，只用草稿名和时间。"
     "\n规则：需要数据时先调用工具；一次只调用一个工具；不需要工具时正常对话。"
     "路径必须使用工具结果中出现的完整路径，不要自己拼。"
 )
@@ -2038,7 +2041,86 @@ def _exec_tool(name, args):
                 pass
         save_index()
         return "已把 %d 个文件移入回收站" % done
+    if name == "edit_drafts":
+        rows = _scan_edit_drafts()
+        if not rows:
+            return "没有探测到剪映/达芬奇的草稿位置"
+        lines = ["探测到 %d 个草稿（格式：软件 | 草稿名 | 修改时间 | 内部媒体数 | 路径）：" % len(rows)]
+        lines += ["- %s | %s | %s | %s | %s" % (r["软件"], r["草稿名"], r["修改时间"], r["内部媒体数"], r["路径"])
+                  for r in rows[:30]]
+        return "\n".join(lines)
     return "未知工具: " + str(name)
+
+
+def _scan_edit_drafts():
+    """探测剪映/达芬奇的草稿与缓存位置（草稿内容多已加密，取草稿名/时间/内部媒体数）。"""
+    roots = []
+    appdata = os.environ.get("APPDATA", "")
+    for L in "CDEF":
+        roots.append("%s:\\JianyingPro Drafts" % L)
+        roots.append("%s:\\JianyingPro\\Drafts" % L)
+    roots.append(os.path.join(appdata, "JianyingPro", "User Data", "Projects", "com.lveditor.draft"))
+    davinci = []
+    for base in (appdata, os.environ.get("LOCALAPPDATA", "")):
+        davinci.append(os.path.join(base, "Blackmagic Design", "DaVinci Resolve", "Resolve Projects"))
+    found = []
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for name in sorted(os.listdir(root)):
+            dp = os.path.join(root, name)
+            if not os.path.isdir(dp) or name.startswith("."):
+                continue
+            mt = os.path.getmtime(dp)
+            for hint in ("draft_content.json", ".backup"):
+                hp = os.path.join(dp, hint)
+                if os.path.exists(hp):
+                    mt = max(mt, os.path.getmtime(hp))
+            comb = os.path.join(dp, "Resources", "combination")
+            nmedia = 0
+            if os.path.isdir(comb):
+                nmedia = sum(1 for f in os.listdir(comb)
+                             if f.lower().endswith((".mp4", ".mov", ".avi", ".mkv", ".aac", ".mp3", ".wav")))
+            found.append({"软件": "剪映", "草稿名": name, "修改时间": time.strftime("%Y-%m-%d %H:%M", time.localtime(mt)),
+                          "内部媒体数": nmedia, "路径": dp})
+    for root in davinci:
+        if not os.path.isdir(root):
+            continue
+        found.append({"软件": "达芬奇", "草稿名": "(项目库)", "修改时间": "",
+                      "内部媒体数": 0, "路径": root})
+    return found
+
+
+def _dsml_json(frag):
+    """解析 DSML parameter 里的 JSON；Windows 单反斜杠路径等非法转义自动修复。"""
+    try:
+        return json.loads(frag)
+    except Exception:
+        pass
+    try:
+        return json.loads(re.sub(r'\(?![\/"bfnrtu])', r'\\', frag))
+    except Exception:
+        pass
+    try:
+        import ast
+        return ast.literal_eval(frag)
+    except Exception:
+        return {}
+
+
+def _extract_dsml(content):
+    """宽松提取 DSML 工具调用（deepseek 等模型内置协议）：
+    <|DSML|| invoke name="tool"> ... <|DSML|| parameter name="args">{json}</|DSML| parameter>"""
+    out = []
+    positions = [(m.start(), m.group(1)) for m in re.finditer(r'invoke\s+name="([\w_]+)"', content)]
+    for idx, (pos, tool) in enumerate(positions):
+        if tool == "calls":
+            continue
+        end = positions[idx + 1][0] if idx + 1 < len(positions) else len(content)
+        body = content[pos:end]
+        am = re.search(r'name="args"[^>]*>(\{[\s\S]*?\})\s*<', body)
+        out.append({"tool": tool, "args": _dsml_json(am.group(1)) if am else {}})
+    return out
 
 
 def _extract_action(content):
@@ -2105,7 +2187,8 @@ def api_ai_agent():
             content = _ai_chat_messages(cfg, msgs)
         except Exception as ex:
             return jsonify(ok=False, error="模型调用失败: %s" % ex), 502
-        action = _extract_action(content)
+        actions = _extract_dsml(content)
+        action = actions[0] if actions else _extract_action(content)
         if action and not allow_tools:
             reply = ("AI 想执行电脑操作（%s），但「允许电脑操作」未开启。\n"
                      "请在对话框顶部勾选该开关后重新发送。" % action.get("tool"))

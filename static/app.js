@@ -1538,9 +1538,15 @@ function chatAppend(cls, text) {
   el.className = "bubble " + cls;
   if (cls.indexOf("ai") === 0 && cls.indexOf("err") === -1) {
     // AI 回复中的文件路径 → 可点击链接（点击后主界面跳到所在文件夹）
-    el.innerHTML = esc(text).replace(
-      /([A-Za-z]:\\[^\s"'<>，。；）】]+?)(?=[，。；）】\s]|$)/g,
+    let html = esc(text);
+    // DSML 残留标记 → 收进等宽代码块（可读、不撑破布局）
+    html = html.replace(/(&lt;\|?DSML\|[\s\S]*?&gt;)/g,
+      (m) => `<code class="dsml">${m}</code>`);
+    // AI 回复中的文件路径 → 可点击链接（点击后主界面跳到所在文件夹）
+    html = html.replace(
+      /([A-Za-z]:\[^\s"'<>，。；）】]+?)(?=[，。；）】\s]|$)/g,
       (m) => `<span class="plink" data-path="${m}">${m}</span>`);
+    el.innerHTML = html;
   } else {
     el.textContent = text;
   }

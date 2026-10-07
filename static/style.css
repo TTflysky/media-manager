@@ -619,6 +619,12 @@ body.native #win {
 .bubble {
   max-width: 88%; padding: 9px 14px; border-radius: 14px;
   font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  overflow-wrap: anywhere; min-width: 0;
+}
+.bubble.ai code, .bubble.ai .dsml {
+  display: block; white-space: pre-wrap; overflow-x: auto;
+  font-family: Consolas, monospace; font-size: 11.5px;
+  background: rgba(0,0,0,.05); border-radius: 6px; padding: 6px 8px;
 }
 .bubble.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
 .bubble.ai { align-self: flex-start; background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
