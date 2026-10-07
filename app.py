@@ -1850,7 +1850,9 @@ def api_settings():
     if request.method == "POST":
         data = request.get_json(force=True)
         if "library_name" in data:
-            _settings["library_name"] = safe_name(data.get("library_name"), "资料库")
+            _v = str(data.get("library_name") or "").strip()
+            if _v:                            # 空值不覆盖（保护用户自定义的库名）
+                _settings["library_name"] = safe_name(_v, "资料库")
         if "library_drive" in data:
             v = str(data.get("library_drive") or "").strip().rstrip(":\\").upper()[:2]
             # 保险：主盘留空时自动补"剩余空间最大的盘"，避免空主盘导致导入落到意料外的盘
