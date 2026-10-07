@@ -195,6 +195,14 @@ function buildSidebar() {
     parts.push(item({ mode: "folder", path: d.path, label: `${d.letter}: ${d.total ? humanSize(d.total - d.free) + " 可用" : ""}`, icon: "drive", color: "#30d158", bar: used }, ""));
   });
 
+  parts.push(`<div id="mixbox">
+      <div class="mix-head">
+        <span>媒体构成</span>
+        <span class="mix-toggle"><button id="mix-bar" class="on" title="柱状图">▮▮</button><button id="mix-pie" title="饼状图">◕</button></span>
+      </div>
+      <div id="mix-body"></div>
+    </div>`);
+
   parts.push(`
     <div id="scanbox">
       <div id="scanbox-text">正在初始化…</div>
@@ -233,7 +241,79 @@ function buildSidebar() {
     toast("已开始重新扫描所有磁盘");
     pollStatus();
   });
+  bindMixToggle();
+  renderMixChart();
   updateScanbox();
+}
+
+let mixMode = localStorage.getItem("mh-mix") || "bar";   // bar | pie
+
+function renderMixChart() {
+  const body = $("#mix-body");
+  const barBtn = $("#mix-bar"), pieBtn = $("#mix-pie");
+  if (!body) return;
+  if (barBtn) {
+    barBtn.classList.toggle("on", mixMode === "bar");
+    pieBtn.classList.toggle("on", mixMode === "pie");
+  }
+  const ov = state.overview;
+  if (!ov || !ov.drive_mix) { body.innerHTML = '<div class="mix-empty">暂无数据</div>'; return; }
+  const cap = {};
+  (ov.drives || []).forEach((d) => (cap[d.letter] = d.total || 0));
+  const rows = ov.drive_mix.map((g) => Object.assign({}, g, {
+    total: cap[g.drive] || 0,
+    imgPct: g.size ? (g.img_size / g.size * 100) : 0,
+    vidPct: g.size ? (g.vid_size / g.size * 100) : 0,
+  }));
+
+  if (mixMode === "bar") {
+    // 每盘一根堆叠条：蓝=图片 紫=视频，宽度按媒体量相对最大盘
+    const maxMedia = Math.max(...rows.map((r) => r.size), 1);
+    body.innerHTML = rows.map((r) => `
+      <div class="mix-row" title="${esc(r.drive)} 盘：图片 ${r.img} 个 (${humanSize(r.img_size)}) · 视频 ${r.vid} 个 (${humanSize(r.vid_size)})">
+        <div class="mix-headrow"><b>${esc(r.drive)}</b><span>${r.img + r.vid} 个 · ${humanSize(r.size)}</span></div>
+        <div class="mix-track"><i class="mi" style="width:${(r.size / maxMedia * 100).toFixed(1)}%"></i></div>
+        <div class="mix-split">
+          <i class="s-img" style="width:${r.imgPct.toFixed(1)}%" title="图片 ${r.imgPct.toFixed(0)}%"></i>
+          <i class="s-vid" style="width:${r.vidPct.toFixed(1)}%" title="视频 ${r.vidPct.toFixed(0)}%"></i>
+        </div>
+        <div class="mix-legend"><span class="lg"><i class="dot img"></i>图 ${r.img.toLocaleString()}</span><span class="lg"><i class="dot vid"></i>视频 ${r.vid.toLocaleString()}</span></div>
+      </div>`).join("");
+  } else {
+    // 全库饼图：按盘分块，每块内蓝紫双色表示图片/视频占比
+    const totImg = rows.reduce((a, r) => a + r.img_size, 0);
+    const totVid = rows.reduce((a, r) => a + r.vid_size, 0);
+    const tot = Math.max(totImg + totVid, 1);
+    const segs = [];
+    let acc = 0;
+    const colors = ["#0a84ff", "#5e5ce6", "#30d158", "#ff9f0a", "#ff375f", "#64d2ff", "#bf5af2"];
+    rows.forEach((r, i) => {
+      const isz = r.img_size, vsz = r.vid_size;
+      for (const [kind, sz] of [["img", isz], ["vid", vsz]]) {
+        if (!sz) continue;
+        const start = acc / tot * 360;
+        acc += sz;
+        const end = acc / tot * 360;
+        segs.push({ start, end, cls: kind === "img" ? "s-img" : "s-vid",
+                    tip: `${r.drive} 盘 ${kind === "img" ? "图片" : "视频"} ${humanSize(sz)}` });
+      }
+    });
+    const arcs = segs.map((s) =>
+      `<div class="pie-seg ${s.cls}" style="transform:rotate(${s.start}deg) skewY(${s.end - s.start - 90}deg)" title="${esc(s.tip)}"></div>`).join("");
+    body.innerHTML = `
+      <div class="pie-wrap">
+        <div class="pie">${arcs}<div class="pie-hole"><b>${humanSize(tot)}</b><span>图 ${humanSize(totImg)} · 视频 ${humanSize(totVid)}</span></div></div>
+      </div>
+      <div class="pie-legend">${rows.map((r) =>
+        `<span class="lg"><i class="dot" style="background:${colors[i % colors.length]}"></i>${esc(r.drive)} ${humanSize(r.size)}</span>`).join("")}</div>`;
+  }
+}
+
+function bindMixToggle() {
+  const b = $("#mix-bar"), p = $("#mix-pie");
+  if (!b) return;
+  b.addEventListener("click", () => { mixMode = "bar"; localStorage.setItem("mh-mix", "bar"); renderMixChart(); });
+  p.addEventListener("click", () => { mixMode = "pie"; localStorage.setItem("mh-mix", "pie"); renderMixChart(); });
 }
 
 function updateScanbox() {

@@ -258,6 +258,60 @@ body.native #win {
 #btn-rescan:hover { background: #fff; }
 #btn-rescan:disabled { opacity: .5; cursor: default; }
 
+/* ---------------- 媒体构成图（柱状/饼状） ---------------- */
+#mixbox {
+  margin-top: 10px; padding: 8px 8px 6px;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: rgba(255,255,255,.6);
+}
+.mix-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; font-weight: 700; color: var(--text3);
+  text-transform: uppercase; letter-spacing: .3px;
+  margin-bottom: 6px; padding: 0 2px;
+}
+.mix-toggle button {
+  border: none; background: transparent; color: var(--text3);
+  font-size: 11px; padding: 2px 7px; border-radius: 5px; cursor: pointer;
+}
+.mix-toggle button.on { background: var(--accent); color: #fff; }
+#mix-body { display: flex; flex-direction: column; gap: 7px; }
+.mix-empty { text-align: center; color: var(--text3); font-size: 11.5px; padding: 10px 0; }
+.mix-row { padding: 0 2px; }
+.mix-headrow { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px; }
+.mix-headrow b { color: var(--text); }
+.mix-headrow span { color: var(--text3); }
+.mix-track {
+  height: 10px; border-radius: 5px; background: rgba(0,0,0,.07);
+  overflow: hidden; margin-bottom: 3px;
+}
+.mix-track .mi { display: block; height: 100%; background: linear-gradient(90deg, #64d2ff, #0a84ff); border-radius: 5px; }
+.mix-split { display: flex; height: 6px; border-radius: 3px; overflow: hidden; }
+.mix-split .s-img { background: #0a84ff; }
+.mix-split .s-vid { background: #af52de; }
+.mix-legend { display: flex; gap: 10px; margin-top: 3px; }
+.lg { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text2); }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.dot.img { background: #0a84ff; }
+.dot.vid { background: #af52de; }
+
+.pie-wrap { display: flex; justify-content: center; padding: 4px 0; }
+.pie {
+  position: relative; width: 128px; height: 128px; border-radius: 50%;
+  overflow: hidden; background: rgba(0,0,0,.06);
+}
+.pie-seg { position: absolute; left: 50%; top: 50%; width: 50%; height: 50%; transform-origin: 0 0; }
+.pie-seg.s-img { background: #0a84ff; }
+.pie-seg.s-vid { background: #af52de; }
+.pie-hole {
+  position: absolute; inset: 26%; border-radius: 50%; background: #fff;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-size: 11px; line-height: 1.4;
+}
+.pie-hole b { font-size: 12px; }
+.pie-hole span { color: var(--text3); font-size: 9.5px; padding: 0 6px; text-align: center; }
+.pie-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: center; padding-top: 4px; }
+
 /* ---------------- 内容区 ---------------- */
 #content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 

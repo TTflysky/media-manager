@@ -891,8 +891,23 @@ def api_overview():
         g = by_tag.setdefault(t, {"key": t, "label": t, "count": 0, "size": 0})
         g["count"] += 1
         g["size"] += it["size"]
+    by_tag = {}
+    by_drive = {}
+    for it in items:
+        d = it.get("drive") or "?"
+        g = by_drive.setdefault(d, {"drive": d, "img": 0, "vid": 0,
+                                    "img_size": 0, "vid_size": 0, "count": 0, "size": 0})
+        g["count"] += 1
+        g["size"] += it["size"]
+        if it["type"] == "image":
+            g["img"] += 1
+            g["img_size"] += it["size"]
+        else:
+            g["vid"] += 1
+            g["vid_size"] += it["size"]
     data = {
         "drives": list_drives(),
+        "drive_mix": sorted(by_drive.values(), key=lambda g: g["drive"]),
         "total": n,
         "total_size": total_size,
         "img": n_img,
