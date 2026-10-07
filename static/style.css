@@ -236,6 +236,7 @@ body.native #win {
   outline: none; padding: 0 6px; cursor: pointer;
 }
 .sb-filters select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(10,132,255,.2); }
+.sb-filter-note { font-size: 10.5px; color: var(--text3); padding-left: 2px; }
 
 .drivebar {
   margin-left: auto; width: 44px; height: 4px; border-radius: 2px;

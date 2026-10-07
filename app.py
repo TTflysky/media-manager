@@ -504,11 +504,12 @@ def date_bucket(ts):
     return "dy%d" % dt.year, "%d 年" % dt.year
 
 
-def dbucket(item):
-    if "dkey" not in item:
-        k, l = date_bucket(item.get("ctime") or item.get("mtime") or 0)
-        item["dkey"], item["dlabel"] = k, l
-    return item["dkey"], item["dlabel"]
+def dbucket(item, tkey="ctime"):
+    ts = item.get(tkey) or item.get("ctime") or 0
+    if "dkey_" + tkey not in item:
+        k, l = date_bucket(ts)
+        item["dkey_" + tkey], item["dlabel_" + tkey] = k, l
+    return item["dkey_" + tkey], item["dlabel_" + tkey]
 
 
 def date_rank(key):
@@ -879,6 +880,20 @@ def _label_for(key):
     return key
 
 
+@app.route("/api/date-counts")
+def api_date_counts():
+    """照片/视频视图下各日期分组的数量（侧栏日期下拉跟随视图显示计数）。"""
+    tkey = request.args.get("time", "ctime")
+    typ = request.args.get("type", "image")
+    with LOCK:
+        items = [i for i in state["items"].values() if i["type"] == typ]
+    counts = {}
+    for it in items:
+        k, _ = dbucket(it, tkey if tkey == "mtime" else "ctime")
+        counts[k] = counts.get(k, 0) + 1
+    return jsonify(counts=counts)
+
+
 @app.route("/api/home")
 def api_home():
     recent = [i for i in get_sorted("all", "", "", "date", "desc") if is_mainstream(i)][:24]
@@ -909,6 +924,7 @@ def api_items():
     ftype = request.args.get("ftype", "")
     fsize = request.args.get("fsize", "")
     fdate = request.args.get("fdate", "")
+    ftime = request.args.get("ftime", "ctime")       # 时间依据：ctime=创建, mtime=修改
     limit = min(int(request.args.get("limit", 400) or 400), 1000)
     offset = max(int(request.args.get("offset", 0) or 0), 0)
     out = get_sorted(view, key, q, sort, order)
@@ -923,7 +939,8 @@ def api_items():
     if fsize:
         out = [i for i in out if size_bucket(i)[0] == fsize]
     if fdate:
-        out = [i for i in out if dbucket(i)[0] == fdate]
+        tkey = "mtime" if ftime == "mtime" else "ctime"
+        out = [i for i in out if dbucket(i, tkey)[0] == fdate]
     page = out[offset:offset + limit]
     return jsonify(total=len(out), size_sum=sum(x["size"] for x in out),
                    items=page)

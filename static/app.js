@@ -81,7 +81,8 @@ const state = {
   flat: [],            // 当前视图内的媒体文件（用于预览导航 / 范围选择）
   idMap: {},           // id -> item（跨视图的选中项解析）
   loaded: 0, total: 0, sizeSum: 0,
-  filters: { type: "", size: "", date: "" },   // 侧栏组合筛选（AND）
+  filters: { type: "", size: "", date: "", time: "ctime" },   // 侧栏组合筛选（AND）
+  viewDateCounts: null,     // 照片/视频视图下的日期分组计数（跟随视图）
   q: "", sort: "date", order: "desc", layout: "grid",
   scanning: false, overview: null, foldersPayload: null,
 };
@@ -138,12 +139,21 @@ function buildSidebar() {
   if (ov) {
     // 筛选板块：类型/大小/日期三条件 AND 组合（比平铺更精细，也省侧栏空间）
     const f = state.filters;
+    // 日期下拉的计数跟随当前视图：看视频时只数视频的（避免"昨天(7153)"误导）
+    const inDateCtx = state.view.mode === "photos" || state.view.mode === "videos" || state.view.mode === "tag";
+    const counts = inDateCtx ? (state.viewDateCounts || {}) : null;
     const opt = (v, label, n) => `<option value="${esc(v)}">${esc(label)}${n != null ? " (" + n.toLocaleString() + ")" : ""}</option>`;
+    const timeLabel = f.time === "mtime" ? "修改时间" : "创建时间";
     parts.push('<div class="sb-title">筛选</div>');
     parts.push(`<div class="sb-filters">
       <select id="f-type"><option value="">全部类型</option>${ov.types.map((g) => opt(g.key, g.key, g.count)).join("")}</select>
       <select id="f-size"><option value="">全部大小</option>${ov.sizes.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
-      <select id="f-date"><option value="">全部日期</option>${ov.dates.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
+      <select id="f-date"><option value="">全部日期</option>${ov.dates.map((g) => opt(g.key, g.label, counts ? counts[g.key] : g.count)).join("")}</select>
+      <select id="f-time" title="时间依据">
+        <option value="ctime">按创建时间</option>
+        <option value="mtime">按修改时间（复制不变）</option>
+      </select>
+      <div class="sb-filter-note">当前依据：${timeLabel}</div>
     </div>`);
   }
 
@@ -184,6 +194,14 @@ function buildSidebar() {
   bindF("#f-type", "type");
   bindF("#f-size", "size");
   bindF("#f-date", "date");
+  const ft = sb.querySelector("#f-time");
+  if (ft) {
+    ft.value = state.filters.time || "ctime";
+    ft.addEventListener("change", () => {
+      state.filters.time = ft.value;
+      navigate({ mode: "filtered", label: "筛选结果" });
+    });
+  }
 
   sb.querySelectorAll(".sb-item").forEach((el) =>
     bindDropTarget(el, () => el.dataset.path || ""));
@@ -250,6 +268,14 @@ async function load() {
   clearSel(); state.cut.clear();
   state.idMap = {};
   const v = state.view;
+  // 照片/视频视图：取该视图的日期分组计数，侧栏下拉数字跟随视图
+  if (v.mode === "photos" || v.mode === "videos") {
+    api(`/api/date-counts?type=${v.mode === "photos" ? "image" : "video"}&time=${state.filters.time || "ctime"}`)
+      .then((d) => { state.viewDateCounts = d.counts; buildSidebar(); })
+      .catch(() => {});
+  } else {
+    state.viewDateCounts = null;
+  }
   highlightSidebar();
   updateHeader();
   updateBtns();
@@ -380,7 +406,7 @@ async function loadItems(v, offset) {
   const vm = VIEWMAP[v.mode] || v.mode;
   const others = v.mode === "others" ? "&others=1" : "";
   const f = state.filters;
-  const combo = `&ftype=${encodeURIComponent(f.type || "")}&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}`;
+  const combo = `&ftype=${encodeURIComponent(f.type || "")}&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "ctime")}`;
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
   const data = await api(`/api/items?view=${vm === "all_others" ? "all" : vm}&key=${encodeURIComponent(v.key || "")}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${combo}${extra}`);
   state.total = data.total; state.sizeSum = data.size_sum;
