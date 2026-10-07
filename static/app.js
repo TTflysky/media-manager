@@ -207,6 +207,7 @@ function buildSidebar() {
     <div id="scanbox">
       <div id="scanbox-text">正在初始化…</div>
       <button id="btn-rescan">重新扫描所有磁盘</button>
+      <button id="btn-update" class="hidden"><span class="upd-dot"></span>有新版本，点击更新</button>
     </div>`);
   sb.innerHTML = parts.join("");
 
@@ -244,6 +245,8 @@ function buildSidebar() {
   bindMixToggle();
   renderMixChart();
   updateScanbox();
+  $("#btn-update").addEventListener("click", checkUpdateFlow);
+  checkUpdate();
 }
 
 let mixMode = localStorage.getItem("mh-mix") || "bar";   // bar | pie
@@ -1433,6 +1436,52 @@ async function aiSuggest() {
   }
   btn.disabled = false;
   btn.innerHTML = I.ai + "AI 识别";
+}
+
+/* ---------------- 热更新 ---------------- */
+async function checkUpdate() {
+  const btn = $("#btn-update");
+  try {
+    const r = await api("/api/update/check");
+    if (r.has_new) {
+      btn.classList.remove("hidden");
+      btn.dataset.notes = r.notes || "";
+      btn.dataset.latest = r.latest;
+      btn.dataset.assets = JSON.stringify(r.assets || []);
+    } else {
+      btn.classList.add("hidden");
+    }
+  } catch (e) { /* 离线/接口失败静默 */ }
+}
+
+async function checkUpdateFlow() {
+  const btn = $("#btn-update");
+  const latest = btn.dataset.latest || "";
+  const notes = (btn.dataset.notes || "").slice(0, 400);
+  if (!confirm(`发现新版本 v${latest}，是否现在下载并安装？\n\n更新内容：\n${notes}\n\n（下载约 140MB，完成后自动运行安装程序，配置与数据不会丢失）`)) return;
+  const assets = JSON.parse(btn.dataset.assets || "[]");
+  try { await jpost("/api/update/download", { assets }); } catch (e) { return toast("下载启动失败: " + e.message); }
+  toast("开始下载更新…");
+  const timer = setInterval(async () => {
+    try {
+      const p = await api("/api/update/progress");
+      if (p.phase === "downloading") {
+        btn.textContent = `下载中 ${p.pct}%`;
+      } else if (p.phase === "ready") {
+        clearInterval(timer);
+        if (confirm("更新包已就绪。现在安装吗？\n（应用会自动退出，安装完成后请重新打开）")) {
+          await jpost("/api/update/install", { exe: p.file });
+        } else {
+          btn.textContent = "已下载，点此安装";
+          btn.onclick = async () => { await jpost("/api/update/install", { exe: p.file }); };
+        }
+      } else if (p.phase === "error") {
+        clearInterval(timer);
+        btn.textContent = "有新版本，点击更新";
+        toast("更新失败: " + p.error);
+      }
+    } catch (e) { /* 服务重启中 */ }
+  }, 1200);
 }
 
 /* ---------------- AI 助手对话 ---------------- */

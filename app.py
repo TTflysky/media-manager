@@ -56,7 +56,37 @@ if getattr(sys, "frozen", False):
 else:
     ROOT = os.path.dirname(os.path.abspath(__file__))
     BUNDLE_DIR = ROOT
-CACHE_DIR = os.path.join(ROOT, ".cache")
+
+# 用户数据目录（索引/缩略图/设置/标签）：与程序目录分离，更新/重装永不丢失。
+# 可用 MEDIAHUB_DATA 覆盖；源码运行保持在项目 .cache 下。
+if os.environ.get("MEDIAHUB_DATA"):
+    DATA_DIR = os.environ.get("MEDIAHUB_DATA")
+elif getattr(sys, "frozen", False):
+    DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "MediaHub")
+else:
+    DATA_DIR = os.path.join(ROOT, ".cache")
+os.makedirs(DATA_DIR, exist_ok=True)
+
+
+def _migrate_legacy_cache():
+    """旧版本把数据放在程序目录 .cache/ 下；首次新版本启动自动搬到 DATA_DIR，配置不丢。"""
+    if not getattr(sys, "frozen", False):
+        return
+    legacy = os.path.join(ROOT, ".cache")
+    if not os.path.isdir(legacy) or os.path.abspath(legacy) == os.path.abspath(DATA_DIR):
+        return
+    moved = 0
+    for name in ("settings.json", "tags.json", "index.json"):
+        src, dst = os.path.join(legacy, name), os.path.join(DATA_DIR, name)
+        if os.path.isfile(src) and not os.path.isfile(dst):
+            try:
+                shutil.copy2(src, dst)
+                moved += 1
+            except OSError:
+                pass
+    if moved:
+        log("已从旧位置迁移 %d 个数据文件到 %s" % (moved, DATA_DIR))
+CACHE_DIR = DATA_DIR            # 索引/缩略图/设置等用户数据全部在 DATA_DIR
 THUMB_DIR = os.path.join(CACHE_DIR, "thumbs")
 INDEX_FILE = os.path.join(CACHE_DIR, "index.json")
 SETTINGS_FILE = os.path.join(CACHE_DIR, "settings.json")
@@ -337,7 +367,7 @@ def safe_name(name, default="未命名"):
 
 
 # 导入归类的持久标注：目录 -> 标签/备注（索引重建后自动恢复）
-TAGS_FILE = os.path.join(CACHE_DIR, "tags.json")
+TAGS_FILE = os.path.join(DATA_DIR, "tags.json")
 _dir_tags = {}
 
 
@@ -1377,6 +1407,124 @@ def api_reveal():
     return jsonify(ok=True)
 
 
+# ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
+
+APP_VERSION = "1.3.0"
+RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
+# 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
+GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")
+
+
+def _gitee_token():
+    return (os.environ.get("GITEE_TOKEN")
+            or (_settings.get("gitee_token") or "")).strip()
+
+
+def _gitee_release_latest():
+    tk = _gitee_token()
+    url = RELEASE_BASE + "/releases/latest"
+    if tk:
+        url += "?access_token=" + tk
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=15) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except urllib.error.HTTPError:
+        # 回退：取列表第一个（Gitee 列表按创建时间倒序）
+        url = RELEASE_BASE + "/releases"
+        if tk:
+            url += "?access_token=" + tk
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=15) as r:
+            lst = json.loads(r.read().decode("utf-8", "ignore"))
+        return lst[0] if lst else {}
+_update_state = {"phase": "idle", "pct": 0, "file": "", "error": ""}
+
+
+@app.route("/api/update/check")
+def api_update_check():
+    """查询 Gitee 最新 Release，与当前版本比较。"""
+    try:
+        rel = _gitee_release_latest()
+    except Exception as ex:
+        return jsonify(ok=False, error="检查更新失败: %s" % ex), 502
+    tag = (rel.get("tag_name") or "").lstrip("v")
+    latest = tag or "0"
+    has_new = latest > APP_VERSION
+    assets = [{"name": a.get("name"), "url": a.get("browser_download_url")}
+              for a in (rel.get("assets") or [])]
+    return jsonify(ok=True, current=APP_VERSION, latest=latest, has_new=has_new,
+                   notes=(rel.get("body") or "")[:800], assets=assets)
+
+
+@app.route("/api/update/progress")
+def api_update_progress():
+    return jsonify(_update_state)
+
+
+def _update_worker(assets):
+    """后台下载 white 分卷并合并成完整安装程序（Gitee 单附件 100MB 限制 -> 分卷方案）。"""
+    try:
+        _update_state.update(phase="downloading", pct=0, file="", error="")
+        p1 = next((a for a in assets if "part1" in (a.get("name") or "")), None)
+        if not p1:
+            raise RuntimeError("最新 Release 未找到分卷附件")
+        base = p1["name"].replace(".part1.rar", "")
+        url1 = p1["url"]
+        url2 = next((a["url"] for a in assets
+                     if a.get("name") == base + ".part2.rar"), None)
+        tmp = os.path.join(DATA_DIR, "update")
+        os.makedirs(tmp, exist_ok=True)
+        import struct
+        chunks = []
+        for i, url in enumerate((url1, url2), 1):
+            dst = os.path.join(tmp, base + ".part%d.rar" % i)
+            urllib.request.urlretrieve(url, dst)
+            data = open(dst, "rb").read()
+            magic = b"MHPART" + bytes([1, 0, 0, 0])
+            off = data.find(magic)
+            if off < 0:
+                raise RuntimeError("分卷损坏: part%d" % i)
+            n, nl = struct.unpack("<II", data[off + len(magic): off + len(magic) + 8])
+            fname = data[off + len(magic) + 8: off + len(magic) + 8 + nl].decode("utf-8")
+            chunks.append(data[off + len(magic) + 8 + nl + 8:])
+            _update_state.update(pct=int(i / 2 * 80), file="分卷 %d/2" % i)
+        merged = os.path.join(tmp, fname)
+        with open(merged, "wb") as f:
+            for c in chunks:
+                f.write(c)
+        _update_state.update(phase="ready", pct=100, file=merged)
+    except Exception as ex:
+        _update_state.update(phase="error", error=str(ex))
+
+
+@app.route("/api/update/download", methods=["POST"])
+def api_update_download():
+    data = request.get_json(force=True) or {}
+    assets = data.get("assets") or []
+    if not assets:
+        return jsonify(ok=False, error="没有附件清单"), 400
+    if _update_state.get("phase") == "downloading":
+        return jsonify(ok=True, already=True)
+    threading.Thread(target=_update_worker, args=(assets,), daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.route("/api/update/install", methods=["POST"])
+def api_update_install():
+    """运行下载合并好的安装程序（静默升级），随后退出当前应用。"""
+    data = request.get_json(force=True) or {}
+    exe = data.get("exe") or _update_state.get("file") or ""
+    if not exe or not os.path.isfile(exe):
+        return jsonify(ok=False, error="安装包不存在"), 404
+    subprocess.Popen([exe], close_fds=True)
+    def _quit():
+        time.sleep(2)
+        os._exit(0)
+    threading.Thread(target=_quit, daemon=True).start()
+    return jsonify(ok=True, restarting=True)
+
+# ---------------------------------------------------------------- 热更新 END
+
+
 # ---------------------------------------------------------------- 重命名
 
 @app.route("/api/rename", methods=["POST"])
@@ -1588,6 +1736,8 @@ def api_settings():
             _settings["organize_by_date"] = bool(data.get("organize_by_date"))
         if "initialized" in data:
             _settings["initialized"] = bool(data.get("initialized"))
+        if "gitee_token" in data:                  # Gitee 私人令牌（热更新用）
+            _settings["gitee_token"] = str(data.get("gitee_token") or "").strip()
         if isinstance(data.get("ai"), dict):       # AI 模型配置
             ai = _settings.setdefault("ai", {})
             for k in ("protocol", "base_url", "api_key", "model",
@@ -2098,6 +2248,7 @@ if __name__ == "__main__":
     if n:
         log("已加载缓存索引: %d 个媒体文件" % n)
     atexit.register(save_index)
+    _migrate_legacy_cache()
     load_settings()
     load_dir_tags()
     watching = start_watchers()
