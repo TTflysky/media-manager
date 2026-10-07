@@ -146,6 +146,8 @@ _settings = {
     "organize_by_date": True, "initialized": False,
     "ai": {"protocol": "openai", "base_url": "", "api_key": "", "model": "",
            "chat_path": "/v1/chat/completions", "models_path": "/v1/models"},
+    # 收录白名单：手动覆盖来源分层（目录 -> mine/app/other）与"永不判垃圾"目录
+    "source_overrides": {}, "junk_keep": [],
 }
 
 
@@ -470,6 +472,7 @@ def make_item(dirpath, name, st):
         if m:
             item["tag"] = m["tag"]
             item["note"] = m.get("note", "")
+    annotate_item(item)
     return item
 
 
@@ -675,7 +678,8 @@ def save_index():
     with LOCK:
         # 落盘时剥离派生缓存字段（dkey_*/dlabel_*），索引文件更小、加载后按需重算
         data = [{k: v for k, v in it.items()
-                 if not k.startswith("dkey_") and not k.startswith("dlabel_")}
+                 if not k.startswith("dkey_") and not k.startswith("dlabel_")
+                 and k not in DERIVED_KEYS}
                 for it in state["items"].values()]
     bust_caches()
     tmp = INDEX_FILE + ".tmp"
@@ -722,7 +726,10 @@ def load_index():
                     continue
                 state["items"][it["id"]] = it
                 kept += 1
-            return kept
+        # 来源/垃圾分是派生字段（不入盘），加载后统一重算 —— 规则改了也能立刻生效
+        for it in state["items"].values():
+            annotate_item(it)
+        return kept
     except Exception:
         return 0
 
@@ -843,6 +850,170 @@ def start_watchers():
     return True
 
 
+# ---------------------------------------------------------------- 来源分层与垃圾评分
+# 目的：把「我拍的素材」和「某个 App 的数据/缓存」分开，别让整库被 App 数据淹没。
+# 全部是路径 / 文件名的规则判断 —— 不读文件内容、不用模型，扫描时顺手完成。
+#
+# tier: mine=我的素材   app=应用数据/缓存/工程   other=待定（下载、桌面等）
+# junk: 0-100 的垃圾置信分；jm 是命中原因的位掩码，前端映射成文字，逐条可解释
+
+JUNK_CODES = ["聊天软件缓存命名", "缩略图/预览残留", "图标/资源文件", "表情包/贴图",
+              "重复下载副本", "应用数据目录", "游戏目录", "安装包/插件附带",
+              "下载/网盘目录", "极小图片", "无拍摄信息"]
+JB = {c: i for i, c in enumerate(JUNK_CODES)}
+JUNK_HIGH = 55        # 高置信垃圾
+JUNK_MID = 30         # 疑似
+
+# 顺序有意义：先判「肯定是别人的 App 数据」，再判「肯定是我拍的」，最后兜底
+_SRC_RULES = [
+    ("app", "微信", r"\\xwechat_files\\|\\wechat files\\|\\weixin\\|\\wechat\\|\\com\.tencent\.mm\\|\\micromsg\\|\\emoji\\"),
+    ("app", "QQ", r"\\tencent files\\|\\qqpcmgr\\|\\qmdownload\\|\\file_recv\\|\\qqfile\\|\\nt_qq\\"),
+    ("app", "游戏", r"\\wegame|\\steam\\|\\hearthstone\\|\\英雄联盟\\|\\rail_apps\\|\\tencent games\\|\\controller_base|\\tenfoot|\\steamui"),
+    ("app", "应用数据", r"\\android\\|\\data\\data\\|\\obb\\|\\shared_prefs\\|\\databases\\|\\huawei\\|\\com\.[a-z0-9_.]+\\"),
+    ("app", "剪辑工程", r"\\jianyingpro|\\resolve projects\\|\\davinci resolve\\|\\premiere pro\\|草稿|\\draft"),
+    ("app", "安装包", r"\\ae插件|插件|安装包|\\program files|\\programdata|\\wps office|\\驱动|\\setup\\|\\installer\\|\\ui_resource|\\locale|\\skin|\\theme|\\cpl\\"),
+    ("app", "网盘", r"\\adrive\\|\\quark-cloud-drive\\|\\wpsdrive\\|\\onedrive\\|\\baidunetdisk|\\quark\\|\\youku files"),
+    ("app", "缓存工具", r"\\cacheclip|\\ifontsclientfilecache|\\iconengines|\\qt[qmq]|\\flfile|\\offile|\\thunder|\\迅雷|\\qmdl"),
+    ("mine", "备份", r"\\电脑备份|\\相册备份|\\照片备份|\\phone backup"),
+    ("mine", "相机手机", r"\\dcim\\|\\m4root\\|\\gopro|\\insta360|\\pictures\\|\\camera|手机相册|手机照片|手机视频|我的照片|我的视频|相册|航拍|相机|照片"),
+    ("other", "素材包", r"\\剪辑模板|\\模板|\\素材|\\预设|\\lut|\\调色|\\礼包|\\训练营|\\课程|\\教程"),
+    ("other", "下载桌面", r"\\downloads\\|\\download\\|\\下载\\|\\desktop\\|\\桌面\\|\\documents\\|\\文档\\|\\接收|\\新建文件夹"),
+]
+_SRC_RES = [(t, l, re.compile(p, re.I)) for t, l, p in _SRC_RULES]
+
+# 目录没命中时再看文件名：这些是相机/手机自己的命名，基本可断定是自己拍的
+_MINE_NAME_RE = re.compile(r"^(dji|img|vid|gopr|mvi|dsc|dscn|p10\d{6}|c0\d{3}|gh0\d{3})[_\-.]", re.I)
+
+_JUNK_NAME_RULES = [
+    ("聊天软件缓存命名", 40, re.compile(r"^[0-9a-f]{32}([_\-][0-9a-z]+)?\.[a-z0-9]{2,5}$", re.I)),
+    ("缩略图/预览残留", 30, re.compile(r"thumb|thumbnail|_thumb|preview|缩略图", re.I)),
+    ("图标/资源文件", 25, re.compile(r"^(icon|logo|sprite|favicon|bg|btn)[\-_.\d]|@[23]x\.", re.I)),
+    ("表情包/贴图", 20, re.compile(r"表情|emoji|sticker|贴图", re.I)),
+    ("重复下载副本", 15, re.compile(r"\(\d+\)\.[a-z0-9]{2,5}$", re.I)),
+]
+
+_SRC_DIR_CACHE = {}
+_MISS = object()
+DERIVED_KEYS = {"tier", "src", "junk", "jm"}
+
+
+def _norm_prefix(p):
+    return (p or "").replace("/", "\\").lower().rstrip("\\") + "\\"
+
+
+def _in_library(path):
+    try:
+        root = library_root()
+    except Exception:
+        root = ""
+    if not root:
+        return False
+    return _norm_prefix(path).startswith(_norm_prefix(root))
+
+
+def _is_kept(path):
+    """用户点过「永不判垃圾」的目录。"""
+    p = _norm_prefix(path)
+    for pref in (_settings.get("junk_keep") or []):
+        if isinstance(pref, str) and pref and p.startswith(_norm_prefix(pref)):
+            return True
+    return False
+
+
+def _override_of(d):
+    """收录白名单：用户手动标记优先，最长前缀胜出。"""
+    ov = _settings.get("source_overrides") or {}
+    best = None
+    for pref, tier in ov.items():
+        if not isinstance(pref, str) or tier not in ("mine", "app", "other"):
+            continue
+        if _norm_prefix(d).startswith(_norm_prefix(pref)):
+            if best is None or len(pref) > len(best[0]):
+                best = (pref, tier)
+    return best[1] if best else None
+
+
+def _src_of_dir(d):
+    """目录级判定，带缓存 —— 9 万条索引其实只有两万多个目录，缓存后重算很快。"""
+    hit = _SRC_DIR_CACHE.get(d, _MISS)
+    if hit is not _MISS:
+        return hit
+    tier = _override_of(d)
+    if tier:
+        hit = (tier, "手动标记")
+    else:
+        hit = ("", "")
+        probe = d + "\\"
+        for t, label, rx in _SRC_RES:
+            if rx.search(probe):
+                hit = (t, label)
+                break
+    if len(_SRC_DIR_CACHE) < 300000:
+        _SRC_DIR_CACHE[d] = hit
+    return hit
+
+
+def classify_source(path):
+    """返回 (tier, 来源标签)。库内的东西优先算「我的素材」——那是用户自己整理进去的。"""
+    if _in_library(path):
+        return "mine", "资料库"
+    p = path.replace("/", "\\").lower()
+    d, _, name = p.rpartition("\\")
+    tier, label = _src_of_dir(d or p)
+    if not tier:
+        if _MINE_NAME_RE.match(name):
+            return "mine", "相机手机"
+        return "other", ""
+    return tier, label
+
+
+def annotate_item(it):
+    """给一条索引补上来源分层与垃圾评分（幂等；派生字段不入盘，加载后重算）。"""
+    tier, src = classify_source(it["path"])
+    score, bits = 0, 0
+    if tier != "mine" and not _is_kept(it["path"]):
+        if src in ("微信", "QQ"):
+            score += 55
+            bits |= 1 << JB["应用数据目录"]
+        elif src == "应用数据":
+            score += 45
+            bits |= 1 << JB["应用数据目录"]
+        elif src == "游戏":
+            score += 45
+            bits |= 1 << JB["游戏目录"]
+        elif src in ("安装包", "缓存工具"):
+            score += 40
+            bits |= 1 << JB["安装包/插件附带"]
+        elif src == "下载桌面":
+            score += 30
+            bits |= 1 << JB["下载/网盘目录"]
+        for code, weight, rx in _JUNK_NAME_RULES:
+            if rx.search(it.get("name") or ""):
+                score += weight
+                bits |= 1 << JB[code]
+        if it.get("type") == "image" and (it.get("size") or 0) < 60 * 1024:
+            score += 10
+            bits |= 1 << JB["极小图片"]
+        score = min(100, score)
+    it["tier"] = sys.intern(tier)
+    it["src"] = sys.intern(src or "")
+    it["junk"] = score
+    it["jm"] = bits
+    return it
+
+
+def reannotate(prefix=""):
+    """标记变更后重算（prefix 为空＝全量）。"""
+    key = _norm_prefix(prefix) if prefix else ""
+    with LOCK:
+        targets = [it for it in state["items"].values()
+                   if not key or _norm_prefix(it["path"]).startswith(key)]
+    for it in targets:
+        annotate_item(it)
+    bust_caches()
+    return len(targets)
+
+
 # ---------------------------------------------------------------- 查询
 
 def get_sorted(view, key, q, sort, order):
@@ -935,8 +1106,26 @@ def api_overview():
     n_main = n_other = 0
     other_size = 0
     total_size = 0
+    by_tier, by_src = {}, {}
+    j_high = j_mid = j_high_size = j_mid_size = 0
     for it in items:
         total_size += it["size"]
+        tk = it.get("tier") or "other"
+        gt = by_tier.setdefault(tk, {"key": tk, "count": 0, "size": 0})
+        gt["count"] += 1
+        gt["size"] += it["size"]
+        sk = it.get("src") or ""
+        if sk:
+            gs = by_src.setdefault(sk, {"key": sk, "count": 0, "size": 0})
+            gs["count"] += 1
+            gs["size"] += it["size"]
+        jk = it.get("junk") or 0
+        if jk >= JUNK_HIGH:
+            j_high += 1
+            j_high_size += it["size"]
+        elif jk >= JUNK_MID:
+            j_mid += 1
+            j_mid_size += it["size"]
         if is_mainstream(it):
             n_main += 1
         else:
@@ -995,6 +1184,10 @@ def api_overview():
         "main": n_main,
         "other_count": n_other,
         "other_size": other_size,
+        "sources": [by_tier[k] for k in ("mine", "app", "other") if k in by_tier],
+        "srcs": sorted(by_src.values(), key=lambda g: -g["count"]),
+        "junk": {"high": j_high, "mid": j_mid,
+                 "high_size": j_high_size, "mid_size": j_mid_size},
     }
     _ov_cache.update(sig=sig, data=data, ts=time.time())
     return jsonify(data)
@@ -1025,6 +1218,9 @@ def api_filter_counts():
     """联动筛选计数：给定已选的前置条件，返回下一个维度的分布。
     大小分档动态生成：对数刻度、上界顶到当前范围内探测到的最大文件。"""
     typ = request.args.get("type", "")        # photos / videos / 空=全部
+    tier = request.args.get("tier", "").strip().lower()
+    src = request.args.get("src", "").strip().lower()
+    jmin = min(max(int(request.args.get("jmin", "0") or 0), 0), 100)
     fext = request.args.get("fext", "").upper()
     fsize = request.args.get("fsize", "")
     fdate = request.args.get("fdate", "")
@@ -1033,6 +1229,26 @@ def api_filter_counts():
 
     with LOCK:
         items = [i for i in state["items"].values() if is_mainstream(i)]
+    # 来源/垃圾概览：用未过滤前的全集算，这样切了分层也仍能看到各层数量
+    src_agg, j_high, j_mid = {}, 0, 0
+    for i in items:
+        k = i.get("tier") or "other"
+        g = src_agg.setdefault(k, {"key": k, "count": 0, "size": 0})
+        g["count"] += 1
+        g["size"] += i["size"]
+        jk = i.get("junk") or 0
+        if jk >= JUNK_HIGH:
+            j_high += 1
+        elif jk >= JUNK_MID:
+            j_mid += 1
+    if tier == "clean":
+        items = [i for i in items if i.get("tier") != "app"]
+    elif tier in ("mine", "app", "other"):
+        items = [i for i in items if (i.get("tier") or "other") == tier]
+    if src:
+        items = [i for i in items if (i.get("src") or "").lower() == src]
+    if jmin > 0:
+        items = [i for i in items if (i.get("junk") or 0) >= jmin]
     if typ == "photos":
         items = [i for i in items if i["type"] == "image"]
     elif typ == "videos":
@@ -1062,6 +1278,8 @@ def api_filter_counts():
              sorted(by_size.values(), key=lambda g: order.index(g["key"]))]
     dates = sorted(by_date.items(), key=lambda kv: date_rank(kv[0]))
     return jsonify(total=len(items),
+                   sources=[src_agg[k] for k in ("mine", "app", "other") if k in src_agg],
+                   junk={"high": j_high, "mid": j_mid},
                    buckets=buckets,                   # 全量档位（含空档）供下拉显示
                    exts=sorted(({"key": k, "count": v} for k, v in by_ext.items()),
                                key=lambda g: -g["count"]),
@@ -1102,22 +1320,34 @@ def api_home():
         out.extend(rest[:limit - len(out)])
         return out
 
-    recent = [i for i in get_sorted("all", "", "", "date", "desc") if is_mainstream(i)][:240]
-    big = [i for i in get_sorted("all", "", "", "size", "desc") if is_mainstream(i)][:240]
-    vids_all = [i for i in get_sorted("video", "", "", "date", "desc") if is_mainstream(i)]
-    imgs_all = [i for i in get_sorted("image", "", "", "date", "desc") if is_mainstream(i)]
+    inc_app = request.args.get("include_app", "") == "1"   # 首页默认不堆 App 数据
+
+    def _keep(i):
+        return is_mainstream(i) and (inc_app or i.get("tier") != "app")
+
+    recent = [i for i in get_sorted("all", "", "", "date", "desc") if _keep(i)][:240]
+    big = [i for i in get_sorted("all", "", "", "size", "desc") if _keep(i)][:240]
+    vids_all = [i for i in get_sorted("video", "", "", "date", "desc") if _keep(i)]
+    imgs_all = [i for i in get_sorted("image", "", "", "date", "desc") if _keep(i)]
     vids = interleave(vids_all, VIDEO_PREF)
     imgs = interleave(imgs_all, PHOTO_PREF)
     with LOCK:
         total, total_size = len(state["items"]), 0
+        mine = mine_size = app = 0
         for it in state["items"].values():
             total_size += it["size"]
+            if it.get("tier") == "app":
+                app += 1
+            else:
+                mine += 1
+                mine_size += it["size"]
     return jsonify(strips=[
         {"title": "最近添加", "key": "recent", "items": recent},
         {"title": "占用空间最大", "key": "big", "items": big},
         {"title": "最新视频", "key": "videos", "items": vids},
         {"title": "最新照片", "key": "photos", "items": imgs},
-    ], total=total, total_size=total_size)
+    ], total=total, total_size=total_size,
+        mine=mine, mine_size=mine_size, app=app)
 
 
 @app.route("/api/items")
@@ -1135,9 +1365,21 @@ def api_items():
     fdate = request.args.get("fdate", "")
     ftime = request.args.get("ftime", "mtime")       # 时间依据：mtime=修改（默认）, ctime=创建
     scope = request.args.get("scope", "")            # 联动筛选链第一环：photos / videos
+    tier = request.args.get("tier", "").strip().lower()   # clean=不含应用数据；mine/app/other
+    src = request.args.get("src", "").strip().lower()     # 来源标签（微信/游戏/下载桌面…）
+    jmin = min(max(int(request.args.get("jmin", "0") or 0), 0), 100)   # 最低垃圾分
     limit = min(int(request.args.get("limit", 400) or 400), 1000)
     offset = max(int(request.args.get("offset", 0) or 0), 0)
     out = get_sorted(view, key, q, sort, order)
+    # 来源分层 / 垃圾分过滤（放最前，后面的 total、size_sum 都跟着变）
+    if tier == "clean":
+        out = [i for i in out if i.get("tier") != "app"]
+    elif tier in ("mine", "app", "other"):
+        out = [i for i in out if (i.get("tier") or "other") == tier]
+    if src:
+        out = [i for i in out if (i.get("src") or "").lower() == src]
+    if jmin > 0:
+        out = [i for i in out if (i.get("junk") or 0) >= jmin]
     if view == "all":
         if others == "1":
             out = [i for i in out if not is_mainstream(i)]
@@ -1167,8 +1409,10 @@ def api_items():
         return jsonify(total=len(out), truncated=len(out) > cap,
                        size_sum=sum(x["size"] for x in out),
                        items=[{"id": i["id"], "name": i["name"], "path": i["path"],
-                               "size": i["size"], "type": i["type"], "ext": i.get("ext"),
-                               "mtime": i.get("mtime"), "ctime": i.get("ctime")}
+                               "size": i["size"], "type": i["type"],
+                               "mtime": i.get("mtime"), "ctime": i.get("ctime"),
+                               "tier": i.get("tier") or "other", "src": i.get("src") or "",
+                               "junk": i.get("junk") or 0}
                               for i in out[:cap]])
     page = out[offset:offset + limit]
     return jsonify(total=len(out), size_sum=sum(x["size"] for x in out),
@@ -1895,6 +2139,42 @@ def api_settings():
     return jsonify(ok=True, settings=_settings, library_root=library_root())
 
 
+# ---------------------------------------------------------------- 收录白名单
+
+@app.route("/api/source/mark", methods=["POST"])
+def api_source_mark():
+    """把某个目录强制标记为「我的素材 / 应用数据 / 下载桌面」，或加入永不判垃圾名单。"""
+    data = request.get_json(force=True) or {}
+    raw = str(data.get("path") or "").strip()
+    action = str(data.get("action") or "").strip().lower()
+    if not raw:
+        return jsonify(ok=False, error="缺少 path"), 400
+    p = os.path.abspath(raw)
+    if data.get("isFile") or os.path.isfile(p):
+        p = os.path.dirname(p)
+    key = _norm_prefix(p)
+    ov = _settings.setdefault("source_overrides", {})
+    keeps = _settings.setdefault("junk_keep", [])
+    if action in ("mine", "app", "other"):
+        ov[key] = action
+    elif action == "auto":
+        for k in [k for k in ov if _norm_prefix(k) == key]:
+            ov.pop(k, None)
+    elif action == "keep":
+        if not any(_norm_prefix(k) == key for k in keeps):
+            keeps.append(key)
+    elif action == "unkeep":
+        _settings["junk_keep"] = [k for k in keeps if _norm_prefix(k) != key]
+    else:
+        return jsonify(ok=False, error="未知操作: %s" % action), 400
+    _SRC_DIR_CACHE.clear()
+    changed = reannotate(key)
+    save_settings()
+    save_index()
+    return jsonify(ok=True, changed=changed, overrides=_settings.get("source_overrides"),
+                   keep=_settings.get("junk_keep"))
+
+
 # ---------------------------------------------------------------- 重复文件清理
 
 dup_state = {"running": False, "done": 0, "total": 0, "phase": "",
@@ -2040,6 +2320,10 @@ AI_ASSISTANT_SYSTEM = (
     "5. 拿到结果后用简洁中文总结（数量、大小、位置），引用文件时给出完整路径；\n"
     "6. 用户问\"剪过的视频\"、\"剪辑过的素材\"、\"剪映/达芬奇项目\" → 先调 edit_drafts 拿草稿列表，"
     "再按草稿名和时间匹配媒体库文件；剪映草稿内容已加密，不要尝试读取草稿内部，只用草稿名和时间。"
+    "\n关于「我的素材 / 应用数据」：库里会把文件分成「我的素材」（自己拍/整理的）和"
+    "「应用数据」（微信、QQ、游戏、安装包等 App 数据）。search_files 默认只搜「我的素材」，"
+    "要连 App 数据一起找需显式加 include_app=1；被问「有多少照片视频」这类总量时，"
+    "请把两类的数字都说清楚。\n"
     "\n规则：需要数据时先调用工具；一次只调用一个工具；不需要工具时正常对话。"
     "路径必须使用工具结果中出现的完整路径，不要自己拼。"
 )
@@ -2076,6 +2360,8 @@ def _exec_tool(name, args):
         since_days = args.get("since_days")
         min_mb = args.get("min_size_mb")
         inc_cache = bool(args.get("include_cache"))
+        inc_app = bool(args.get("include_app"))          # 默认不搜 App 数据
+        want_tier = str(args.get("tier") or "").strip().lower()
         now = time.time()
         try:
             since_cut = now - float(since_days) * 86400 if since_days is not None else None
@@ -2101,6 +2387,12 @@ def _exec_tool(name, args):
                     continue
             if in_path and in_path not in i["path"].lower():
                 continue
+            t = i.get("tier") or "other"
+            if want_tier in ("mine", "app", "other"):
+                if t != want_tier:
+                    continue
+            elif not inc_app and t == "app":
+                continue
             hits.append(i)
         if not hits:
             return "没有找到匹配的文件（可尝试放宽 since_days / min_size_mb / q 条件，或用 list_dirs 探索目录）"
@@ -2108,8 +2400,9 @@ def _exec_tool(name, args):
             hits.sort(key=lambda x: (x["name"].lower().find(q), -(x.get("mtime") or 0)))
         else:
             hits.sort(key=lambda x: -(x.get("mtime") or 0))
-        return "找到 %d 个（显示前 %d 个，格式：名称 | 大小 | 修改时间 | 路径）：\n%s" % (
-            len(hits), min(limit, len(hits)), _tool_lines(hits[:limit]))
+        scope_note = "" if (inc_app or want_tier) else "（已排除 App 数据，要一起看请加 include_app=1）"
+        return "找到 %d 个%s（显示前 %d 个，格式：名称 | 大小 | 修改时间 | 路径）：\n%s" % (
+            len(hits), scope_note, min(limit, len(hits)), _tool_lines(hits[:limit]))
     if name == "list_dirs":
         p = args.get("path") or ""
         if not p or not os.path.isdir(p):
@@ -2128,10 +2421,16 @@ def _exec_tool(name, args):
                  for e in sorted(subdirs, key=lambda x: x.name.lower())[:60]]
         return "目录 %s 下共 %d 个子文件夹：\n%s" % (p, len(subdirs), "\n".join(lines))
     if name == "file_stats":
+        mine = [i for i in snapshot if (i.get("tier") or "other") != "app"]
+        appn = [i for i in snapshot if (i.get("tier") or "other") == "app"]
+        jnk = [i for i in snapshot if (i.get("junk") or 0) >= JUNK_HIGH]
         total = sum(i["size"] for i in snapshot)
         img = sum(1 for i in snapshot if i["type"] == "image")
-        return "媒体库共 %d 个项目（图片 %d、视频 %d），总大小 %s" % (
-            len(snapshot), img, len(snapshot) - img, human_size_cn(total))
+        return ("媒体库共 %d 个项目（图片 %d、视频 %d），总大小 %s；其中「我的素材」%d 个、"
+                "应用数据 %d 个；高置信垃圾候选 %d 个。查文件默认只查「我的素材」，"
+                "要看 App 数据请加 include_app=1。" % (
+                    len(snapshot), img, len(snapshot) - img, human_size_cn(total),
+                    len(mine), len(appn), len(jnk)))
     if name == "recent_files":
         hits = sorted(snapshot, key=lambda x: -(x.get("ctime") or 0))[:min(int(args.get("limit") or 10), 30)]
         return "最近添加：\n" + _tool_lines(hits)
