@@ -1433,26 +1433,25 @@ async function aiSuggest() {
   const btn = $("#im-ai");
   btn.disabled = true;
   btn.textContent = "AI 思考中…";
+  const cur = $("#im-category").value.trim();
   try {
     const r = await jpost("/api/ai/suggest", {
       names: imp.files.map((f) => f.name),
       size: humanSize(imp.files.reduce((a, f) => a + (f.size || 0), 0)),
+      category_hint: cur,          // 已填分类作为提示，AI 以此为准做补充
     });
-    const cur = $("#im-category").value.trim();
-    if (cur && cur !== r.category) {
-      if (!confirm(`你已填写「${cur}」，AI 识别为「${r.category}」。
-
-用 AI 的建议替换吗？（选"取消"保留你填的）`)) {
-        toast("已保留你填写的分类");
-        btn.disabled = false;
-        btn.innerHTML = I.ai + "AI 识别";
-        return;
-      }
+    if (cur) {
+      // 用户已填分类：绝不覆盖，只补空的备注等字段
+      if (r.note && !$("#im-note").value.trim()) $("#im-note").value = r.note;
+      updateImpPath();
+      toast(r.note ? "已按你填写的分类补充信息" : "分类保持你填写的内容");
+    } else {
+      // 用户未填：AI 建议作为默认值（可直接修改）
+      $("#im-category").value = r.category;
+      if (r.note && !$("#im-note").value.trim()) $("#im-note").value = r.note;
+      updateImpPath();
+      toast(`AI 建议分类「${r.category}」，可直接修改`);
     }
-    $("#im-category").value = r.category;
-    if (r.note && !$("#im-note").value.trim()) $("#im-note").value = r.note;
-    updateImpPath();
-    toast(`AI 识别为「${r.category}」`);
   } catch (ex) {
     toast(ex.message);
   }

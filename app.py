@@ -201,6 +201,8 @@ AI_SUGGEST_SYSTEM = (
     '只返回 JSON：{"category": "简短分类名(2-6个字，将作为文件夹名)", '
     '"note": "一句话备注说明"}，不要输出其他任何文字。'
     '分类名不能包含 \\/:*?"<>| 字符。'
+    "如果用户提供了已确定的分类（category_hint），必须以该分类为准——"
+    "category 原样返回该分类，只需结合文件名认真补充 note（说明这批是什么内容/来源/用途）。"
 )
 
 
@@ -338,7 +340,9 @@ def api_ai_suggest():
     if not names:
         return jsonify(ok=False, error="没有文件名"), 400
     listing = "\n".join("- %s" % n for n in names[:60])
-    user = ("文件数量：%d 个\n总大小：%s\n文件名清单：\n%s\n\n请给出分类与备注。"
+    hint = str(data.get("category_hint") or "").strip()
+    hint_line = ("用户已确定的分类：%s（必须以此为准，category 原样返回，只补充备注）\n" % hint) if hint else ""
+    user = (hint_line + "文件数量：%d 个\n总大小：%s\n文件名清单：\n%s\n\n请给出分类与备注。"
             % (len(names), data.get("size", ""), listing))
     try:
         content = _ai_chat(cfg, user, AI_SUGGEST_SYSTEM)
@@ -353,6 +357,8 @@ def api_ai_suggest():
             out = {}
     category = safe_name(out.get("category") or "", "")
     note = str(out.get("note") or "").strip()
+    if data.get("category_hint"):       # 用户已定分类：以用户为准
+        category = safe_name(data.get("category_hint"), category or "未分类")
     if not category:
         return jsonify(ok=False, error="模型未返回有效分类: " + content[:200]), 502
     return jsonify(ok=True, category=category, note=note, raw=content[:300])
