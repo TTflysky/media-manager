@@ -1142,7 +1142,7 @@ function impPathPreview() {
   const cat = $("#im-category").value.trim() || "未分类";
   const d = new Date();
   const day = d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
-  const sub = $("#im-bydate").checked ? "\\" + (d.getFullYear() + "-" + (d.getMonth() + 1)) : "";
+  const sub = "";    // 单层命名：不再有月份中间目录
   return `${auto ? "(自动) " : ""}${drv}:\\${lib}${sub}\\${day} ${cat}\\`;
 }
 

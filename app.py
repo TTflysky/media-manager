@@ -1775,10 +1775,8 @@ def api_import_commit():
     note = str(data.get("note") or "").strip()
     by_date = bool(data.get("by_date"))
     folder = library_root(data.get("drive"), need_bytes=rec["bytes"])
-    # 命名规则：资料库/2026-10-7 航拍（日期+分类同批自动合并；按月分组时为 资料库/2026-10/2026-10-7 航拍）
-    day_tag = time.strftime("%Y-%-m-%-d") if os.name != "nt" else         "%d-%d-%d" % (time.localtime().tm_year, time.localtime().tm_mon, time.localtime().tm_mday)
-    if by_date:
-        folder = os.path.join(folder, time.strftime("%Y-%m"))
+    # 命名规则：资料库/2026-10-7 航拍 —— 永远单层（日期+分类，同日同类自动合并）
+    day_tag = "%d-%d-%d" % (time.localtime().tm_year, time.localtime().tm_mon, time.localtime().tm_mday)
     folder = os.path.join(folder, (day_tag + " " if by_date else "") + category)
     os.makedirs(folder, exist_ok=True)
 
