@@ -89,7 +89,7 @@ const state = {
   scanning: false, overview: null, foldersPayload: null,
 };
 
-async function api(path, opts) {
+async function api(path, opts, timeoutMs) {
   // 同一 GET 请求并发去重：筛选/切换连点时复用在途请求，避免叠加卡顿
   const key = (opts && opts.method || "GET") + " " + path;
   if ((!opts || !opts.method || opts.method === "GET") && api._inflight.has(key))
@@ -110,10 +110,21 @@ async function api(path, opts) {
   return r;
 }
 api._inflight = new Map();
-const jpost = (url, data) => api(url, {
-  method: "POST", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(data),
-});
+function jpost(url, data, timeoutMs) {
+  if (!timeoutMs) {
+    return api(url, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  }
+  // 带超时的 POST（AI 对话这类长请求）：超时中断，不无限等待
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  return api(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data), signal: ctl.signal,
+  }).finally(() => clearTimeout(t));
+}
 
 /* ---------------- 侧栏 ---------------- */
 const SIDEBAR_STATIC = [
@@ -1653,32 +1664,35 @@ async function chatSend() {
       thinking: chat.think,
       allow_tools: true,          // 完全访问为唯一模式（按用户要求去除只读）
       context: chatContext(),
-    });
+    }, 180000);                   // 180 秒超时（多步工具调用可能较慢）
     typing.remove();
     (r.steps || []).forEach((s) => {
       const a = s.args || {};
       chatAppend("tool", `🔧 ${s.tool}${a.q ? "：" + a.q : a.path ? "：" + a.path : ""} → ${(s.summary || "").split("\n")[0].slice(0, 80)}`);
-      // 同步主视图：AI 找到/定位的内容直接展示出来
-      try {
-        if (s.tool === "search_files" && a.q) {
-          $("#search").value = a.q;
-          state.q = a.q;
-          if (state.view.mode !== "all")
-            navigate({ mode: "all", label: `搜索 “${a.q}”` });
-          else load();
-        } else if (s.tool === "open_reveal" && a.path) {
-          const dir = require_dir(a.path);
-          navigate({ mode: "folder", path: dir, label: dir });
-        } else if (s.tool === "move_files" || s.tool === "delete_files") {
-          refreshAfterChange();
-        }
-      } catch (e) {}
     });
+    // 主视图同步（从严 → 只响应明确的主操作，避免 AI 劫持用户筛选）：
+    // - search_files：只在对话栏展示，不写搜索框、不导航（用户可点工具条里的"打开"按钮才跳转）
+    // - open_reveal / move / delete：用户明确要求的位置操作，才切换主视图
+    const lastStep = (r.steps || [])[r.steps.length - 1];
+    try {
+      if (lastStep && lastStep.tool === "open_reveal" && (lastStep.args || {}).path) {
+        const dir = require_dir(lastStep.args.path);
+        navigate({ mode: "folder", path: dir, label: dir });
+      } else if (lastStep && (lastStep.tool === "move_files" || lastStep.tool === "delete_files")) {
+        refreshAfterChange();
+      }
+    } catch (e) {}
     chat.msgs.push({ role: "assistant", content: r.reply });
     chatAppend("ai", r.reply);
   } catch (ex) {
     typing.remove();
-    chatAppend("ai err", "⚠️ " + ex.message);
+    const msg = String(ex && ex.message || ex);
+    let friendly = msg;
+    if (/abort|timeout|10060|fetch failed|Failed to fetch/i.test(msg)) {
+      friendly = "模型服务响应超时或连接失败——请确认你本地的模型服务（如 127.0.0.1:8788）正在运行，然后重发一次。\n" +
+                 "（本次查询历史已保留，直接重发即可继续）";
+    }
+    chatAppend("ai err", "⚠️ " + friendly);
   }
   chat.busy = false;
   setChatBusy(false);
