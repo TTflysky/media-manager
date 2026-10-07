@@ -55,6 +55,27 @@ function fmtDate(ts) {
   const p = (x) => String(x).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+const JUNK_CODES = ["聊天软件缓存命名", "缩略图/预览残留", "图标/资源文件", "表情包/贴图",
+  "重复下载副本", "应用数据目录", "游戏目录", "安装包/插件附带",
+  "下载/网盘目录", "极小图片", "无拍摄信息"];
+const JUNK_HIGH = 55, JUNK_MID = 30;
+
+function junkReasons(jm) {
+  const out = [];
+  for (let i = 0; i < JUNK_CODES.length; i++) if (jm & (1 << i)) out.push(JUNK_CODES[i]);
+  return out;
+}
+
+// 卡片角标：🗑 高置信 / ❓ 疑似。鼠标悬停给出判定原因 —— 可解释，不是黑盒
+function junkBadge(it) {
+  const j = it.junk || 0;
+  if (j < JUNK_MID) return "";
+  const high = j >= JUNK_HIGH;
+  const why = junkReasons(it.jm || 0).join("、") || "规则命中";
+  const tip = `垃圾置信 ${j}/100：${why}` + (it.src ? `（来源：${it.src}）` : "");
+  return `<span class="jbadge ${high ? "high" : "mid"}" title="${esc(tip)}">${high ? "🗑" : "❓"}</span>`;
+}
+
 function kindLabel(it) {
   const ext = (it.ext || "").toUpperCase();
   return `${ext} ${it.type === "image" ? "图片" : "视频"}`;
@@ -81,7 +102,8 @@ const state = {
   flat: [],            // 当前视图内的媒体文件（用于预览导航 / 范围选择）
   idMap: {},           // id -> item（跨视图的选中项解析）
   loaded: 0, total: 0, sizeSum: 0,
-  filters: { type: "", ext: "", size: "", date: "", time: "mtime" },   // 侧栏组合筛选（默认按修改时间：复制不造假）
+  filters: { type: "", ext: "", size: "", date: "", time: "mtime",
+             tier: "clean", src: "", jmin: 0 },   // 来源分层：默认 clean=不含应用数据
   filterCounts: null,       // 联动计数（sizes/dates 分布跟随前置条件）
   filterScope: "所有项目",
   viewDateCounts: null,     // （保留字段，已由 filterCounts 取代）
@@ -168,6 +190,18 @@ function buildSidebar() {
     const f = state.filters;
     const fc = state.filterCounts;      // 联动计数（跟随已选类型/大小/日期）
     const opt = (v, label, n) => `<option value="${esc(v)}">${esc(label)}${n != null ? " (" + n.toLocaleString() + ")" : ""}</option>`;
+    // 来源分层的选项（数量来自联动计数，切了其它条件也能跟着变）
+    const srcCount = {};
+    ((fc && fc.sources) || (ov && ov.sources) || []).forEach((g) => (srcCount[g.key] = g.count));
+    const nAll = (ov && ov.total) || 0;
+    const nMine = srcCount.mine || 0, nApp = srcCount.app || 0, nOther = srcCount.other || 0;
+    const tierOpts = [
+      ["clean", `不含应用数据 (${(nMine + nOther).toLocaleString()})`],
+      ["", `全部 (${nAll.toLocaleString()})`],
+      ["mine", `仅我的素材 (${nMine.toLocaleString()})`],
+      ["app", `仅应用数据 (${nApp.toLocaleString()})`],
+      ["other", `仅待定/下载 (${nOther.toLocaleString()})`],
+    ].map(([v, l]) => opt(v, l, null)).join("");
     const timeLabel = f.time === "ctime" ? "创建时间" : "修改时间";
     // 大小档：联动接口的动态档位（覆盖到最大文件），空档计 0 一并显示
     let sizeRows;
@@ -190,8 +224,32 @@ function buildSidebar() {
         <option value="mtime">按修改时间（默认）</option>
         <option value="ctime">按创建时间</option>
       </select>
+      <select id="f-tier" title="来源分层：把我的素材和 App 数据分开">${tierOpts}</select>
       <div class="sb-filter-note">范围：${esc(state.filterScope)} · 依据：${timeLabel}${fc ? " · 命中 " + fc.total.toLocaleString() : ""}</div>
     </div>`);
+
+    // 发现问题：垃圾雷达（可解释、可白名单）。数量用未过滤前的全集算，切了分层也看得到
+    const jk = (fc && fc.junk) || (ov && ov.junk) || {};
+    const fmtGB = (n) => (n ? (n / 1073741824).toFixed(1) + " GB" : "");
+    parts.push('<div class="sb-title">发现问题</div>');
+    parts.push(`<div class="sb-junk">
+      <div class="sb-item jrow ${state.filters.jmin === JUNK_HIGH ? "active" : ""}" data-jmin="${JUNK_HIGH}">
+        <span class="ic" style="color:#ff3b30">🗑</span><span>高置信垃圾</span>
+        <span class="cnt">${(jk.high || 0).toLocaleString()}</span></div>
+      <div class="sb-item jrow ${state.filters.jmin === JUNK_MID ? "active" : ""}" data-jmin="${JUNK_MID}">
+        <span class="ic" style="color:#ff9f0a">❓</span><span>疑似</span>
+        <span class="cnt">${(jk.mid || 0).toLocaleString()}</span></div>
+      <div class="sb-filter-note">合计 ${fmtGB(jk.high_size)} · 卡片角标说明判定原因</div>
+    </div>`);
+
+    const srcRows = ((ov && ov.srcs) || []).slice(0, 7);
+    if (srcRows.length) {
+      parts.push('<div class="sb-title">来源明细</div>');
+      srcRows.forEach((g) => parts.push(
+        `<div class="sb-item srow ${state.filters.src === g.key ? "active" : ""}" data-src="${esc(g.key)}">
+          <span class="ic" style="color:#64d2ff">${I.tag}</span><span>${esc(g.key)}</span>
+          <span class="cnt">${g.count.toLocaleString()}</span></div>`));
+    }
   }
 
   parts.push('<div class="sb-title">工具</div>');
@@ -243,6 +301,31 @@ function buildSidebar() {
   bindF("#f-ext", "ext");
   bindF("#f-size", "size");
   bindF("#f-date", "date");
+  const tsel = sb.querySelector("#f-tier");
+  if (tsel) {
+    tsel.value = state.filters.tier || "";
+    tsel.addEventListener("change", () => {
+      state.filters.tier = tsel.value;
+      navigate({ mode: "filtered", label: tsel.value ? "来源筛选" : "全部" });
+    });
+  }
+  sb.querySelectorAll(".jrow").forEach((el) => el.addEventListener("click", () => {
+    const jm = +el.dataset.jmin || 0;
+    if (state.filters.jmin === jm) {
+      state.filters.jmin = 0;
+    } else {
+      state.filters.jmin = jm;      // 雷达要跨层看，务必把分层放开
+      state.filters.tier = "";
+      state.filters.src = "";
+    }
+    navigate({ mode: "filtered", label: state.filters.jmin ? (jm >= JUNK_HIGH ? "垃圾雷达" : "疑似垃圾") : "筛选结果" });
+  }));
+  sb.querySelectorAll(".srow").forEach((el) => el.addEventListener("click", () => {
+    const s = el.dataset.src || "";
+    state.filters.src = state.filters.src === s ? "" : s;
+    state.filters.tier = "";
+    navigate({ mode: "filtered", label: s ? "来源：" + s : "筛选结果" });
+  }));
   const ft = sb.querySelector("#f-time");
   if (ft) {
     ft.value = state.filters.time || "mtime";
@@ -406,6 +489,9 @@ async function load() {
       fsize: state.filters.size || "",
       fdate: state.filters.date || "",
       ftime: state.filters.time || "mtime",
+      tier: state.filters.tier || "",
+      src: state.filters.src || "",
+      jmin: state.filters.jmin || 0,
     });
     api("/api/filter-counts?" + qs)
       .then((d) => {
@@ -582,7 +668,10 @@ function itemsQuery(v) {
   const f = state.filters;
   const combo = `&fext=${encodeURIComponent(f.ext || "")}&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "mtime")}`;
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
-  return `view=${useView}&key=${useKey}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}${others}${scopeParam}${combo}${extra}`;
+  const tierQ = f.tier ? `&tier=${encodeURIComponent(f.tier)}` : "";
+  const srcQ = f.src ? `&src=${encodeURIComponent(f.src)}` : "";
+  const junkQ = f.jmin ? `&jmin=${f.jmin}` : "";
+  return `view=${useView}&key=${useKey}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}${others}${scopeParam}${combo}${extra}${tierQ}${srcQ}${junkQ}`;
 }
 
 async function loadItems(v, offset) {
@@ -667,6 +756,7 @@ function mediaCard(it, idx, small = false) {
       <img data-src="/api/thumb?path=${encodeURIComponent(it.path)}" alt="" onerror="this.parentElement.classList.add('nothumb')">
       <div class="fallback">${I[it.type === "image" ? "photo" : "film"]}<span class="ext">${esc((it.ext || "").toUpperCase())}</span></div>
       ${it.type === "video" ? `<div class="play"><i>${I.play}</i></div>` : ""}
+      ${junkBadge(it)}
     </div>
     <div class="label" title="${esc(it.name)}">${esc(it.name)}</div>
     <div class="sub">${humanSize(it.size)}</div>
@@ -678,7 +768,7 @@ function listHead() {
 }
 function listRow(it, idx) {
   return `<div class="lrow" data-id="${it.id}" data-idx="${idx}" draggable="true">
-    <span class="lcell lname"><span style="color:${it.type === "image" ? "#0a84ff" : "#af52de"}">${I[it.type === "image" ? "photo" : "film"]}</span>${esc(it.name)}</span>
+    <span class="lcell lname"><span style="color:${it.type === "image" ? "#0a84ff" : "#af52de"}">${I[it.type === "image" ? "photo" : "film"]}</span>${esc(it.name)} ${junkBadge(it)}</span>
     <span class="lcell r dim">${humanSize(it.size)}</span>
     <span class="lcell r dim">${kindLabel(it)}</span>
     <span class="lcell r dim">${fmtDate(it.mtime)}</span>
@@ -968,7 +1058,15 @@ async function doPaste() {
 async function doDelete() {
   const items = selPaths();
   if (!items.length) return toast("先选择要删除的文件");
-  if (!confirm(`确定把 ${items.length} 个项目移到废纸篓吗？`)) return;
+  const totalSize = items.reduce((a, b) => a + (b.size || 0), 0);
+  const appN = items.filter((i) => (i.tier || "") === "app").length;
+  let msg = `确定把 ${items.length} 个项目（${humanSize(totalSize)}）移到废纸篓吗？`;
+  if (items.length > 200) {
+    msg += `\n\n数量较多：其中 ${appN} 个属于「应用数据/缓存」。\n删除后可从系统回收站还原。`;
+  }
+  if (!confirm(msg)) return;
+  if (items.length > 200 &&
+      !confirm(`再确认一次：真的要移走 ${items.length} 个项目（${humanSize(totalSize)}）吗？`)) return;
   const r = await jpost("/api/delete", { ids: items.map((i) => i.id), paths: items.map((i) => i.path) });
   toast(`已删除 ${r.done} 个项目` + (r.errors.length ? `，${r.errors.length} 个失败` : ""));
   clearSel();
@@ -2051,7 +2149,93 @@ async function refreshOverview() {
 }
 
 /* ---------------- 状态栏 ---------------- */
+// 快捷筛选 chips：把生效中的筛选显示成一排可点掉的小标签；右侧「⋯ 标记」是收录白名单
+function renderChips() {
+  const box = $("#chips");
+  if (!box) return;
+  const f = state.filters;
+  const chips = [];
+  if (f.tier === "clean") chips.push(["不含应用数据", "tier"]);
+  else if (f.tier === "mine") chips.push(["仅我的素材", "tier"]);
+  else if (f.tier === "app") chips.push(["仅应用数据", "tier"]);
+  else if (f.tier === "other") chips.push(["仅待定/下载", "tier"]);
+  if (f.src) chips.push(["来源：" + f.src, "src"]);
+  if (f.jmin) chips.push([f.jmin >= JUNK_HIGH ? "垃圾雷达（高置信）" : "疑似垃圾", "jmin"]);
+  if (f.ext) chips.push(["格式：" + f.ext, "ext"]);
+  if (f.size) chips.push(["大小筛选", "size"]);
+  if (f.date) chips.push(["日期筛选", "date"]);
+  if (state.q) chips.push(["搜索：" + state.q, "q"]);
+  box.classList.remove("hidden");
+  box.innerHTML =
+    (chips.length
+      ? chips.map(([label, kind]) => `<span class="chip on" data-kind="${kind}">${esc(label)}<i class="x">✕</i></span>`).join("")
+      : '<span class="chip hint">按「来源」把 App 数据摘出去，用「垃圾雷达」捞出垃圾</span>')
+    + '<span class="chip preset" data-preset="mine">只看我的素材</span>'
+    + '<span class="chip preset" data-preset="junk">垃圾雷达</span>'
+    + '<span class="chip preset" data-preset="app">只看应用数据</span>'
+    + '<span class="chip mark" id="chip-mark" title="收录白名单：手动指定这个目录属于哪一层">⋯ 标记</span>';
+}
+
+function bindChips() {
+  const box = $("#chips");
+  if (!box || box.dataset.bound === "1") return;
+  box.dataset.bound = "1";
+  box.addEventListener("click", (e) => {
+    const on = e.target.closest(".chip.on");
+    if (on) {
+      const k = on.dataset.kind;
+      if (k === "tier") state.filters.tier = "";
+      else if (k === "src") state.filters.src = "";
+      else if (k === "jmin") state.filters.jmin = 0;
+      else if (k === "q") { state.q = ""; const si = $("#search"); if (si) si.value = ""; }
+      else if (k === "ext" || k === "size" || k === "date") state.filters[k] = "";
+      return navigate({ mode: "filtered", label: "筛选结果" });
+    }
+    const p = e.target.closest(".chip.preset");
+    if (p) {
+      const v = p.dataset.preset;
+      if (v === "mine") Object.assign(state.filters, { tier: "mine", src: "", jmin: 0 });
+      if (v === "junk") Object.assign(state.filters, { tier: "", src: "", jmin: JUNK_HIGH });
+      if (v === "app") Object.assign(state.filters, { tier: "app", src: "", jmin: 0 });
+      return navigate({ mode: "filtered", label: p.textContent.trim() });
+    }
+    if (e.target.closest(".chip.mark")) return openMarkMenu(e.target.closest(".chip.mark"));
+  });
+}
+
+function currentDirForMark() {
+  const v = state.view;
+  if (v.mode === "folder" && v.path) return v.path;
+  const first = state.flat[0] || selPaths()[0];
+  return first ? require_dir(first.path) : "";
+}
+
+// 收录白名单：把目录标成「我的素材 / 应用数据」，或加进永不判垃圾名单
+function openMarkMenu(btn) {
+  const dir = currentDirForMark();
+  if (!dir) return toast("先进入一个文件夹，或选中一个文件");
+  showChatMenu(btn, [
+    { v: "mine", label: "标记为「我的素材」" },
+    { v: "app", label: "标记为「应用数据」" },
+    { v: "auto", label: "恢复自动判定" },
+    { v: "keep", label: "这个目录永不判垃圾" },
+    { v: "unkeep", label: "取消「永不判垃圾」" },
+  ], async (v) => {
+    try {
+      const r = await jpost("/api/source/mark", { path: dir, action: v });
+      toast(`已更新 ${r.changed} 个文件的来源判定`);
+      state.filters.jmin = 0;
+      await refreshOverview();
+      buildSidebar();
+      load();
+    } catch (ex) {
+      toast("操作失败：" + (ex && ex.message || ex));
+    }
+  });
+}
+
 function updateStatusbar() {
+  renderChips();
   const el = $("#status-text");
   const bits = [];
   if (state.total) bits.push(`共 <b>${state.total.toLocaleString()}</b> 个项目`);
@@ -2203,6 +2387,7 @@ function bindGlobal() {
       });
   });
   $("#btn-chat").addEventListener("click", () => toggleChat());
+  bindChips();
   $("#chat-close").addEventListener("click", () => toggleChat(false));
   $("#chat-msgs").addEventListener("click", (e) => {
     const rv = e.target.closest("[data-reveal]");

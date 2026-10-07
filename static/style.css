@@ -857,3 +857,34 @@ body.native #win {
 }
 .bubble.export .chat-openfolder { color: #0a7d33; font-weight: 600; cursor: pointer; text-decoration: underline; }
 .bubble.export .chat-openfolder:hover { opacity: .8; }
+
+/* ---------------- 来源分层 / 垃圾雷达 / 快捷 chips ---------------- */
+#chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 7px 16px 2px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11.5px; line-height: 1.5; padding: 3px 9px; border-radius: 999px;
+  background: rgba(0, 0, 0, .05); color: var(--text2); cursor: pointer;
+  border: 1px solid transparent; white-space: nowrap; user-select: none;
+}
+.chip:hover { background: rgba(0, 0, 0, .1); }
+.chip.on { background: rgba(10, 132, 255, .12); color: var(--accent); border-color: rgba(10, 132, 255, .35); }
+.chip.on .x { font-style: normal; opacity: .6; }
+.chip.on .x:hover { opacity: 1; }
+.chip.preset { color: var(--accent); background: rgba(10, 132, 255, .07); }
+.chip.mark { margin-left: auto; }
+.chip.hint { cursor: default; color: var(--text3); background: transparent; }
+.chip.hint:hover { background: transparent; }
+/* 垃圾角标：卡片上是角标，列表里是名字后面的小标记 */
+.jbadge {
+  display: inline-block; font-size: 11.5px; line-height: 1; padding: 2px 4px;
+  border-radius: 6px; cursor: help; vertical-align: middle;
+  background: rgba(255, 59, 48, .14);
+}
+.jbadge.mid { background: rgba(255, 159, 10, .2); }
+.thumb { position: relative; }
+.thumb .jbadge {
+  position: absolute; top: 5px; right: 5px; z-index: 2;
+  background: rgba(255, 255, 255, .94); box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+}
+.sb-junk .jrow { cursor: pointer; }
+.sb-item.srow { cursor: pointer; }
