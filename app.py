@@ -880,18 +880,40 @@ def _label_for(key):
     return key
 
 
-@app.route("/api/date-counts")
-def api_date_counts():
-    """照片/视频视图下各日期分组的数量（侧栏日期下拉跟随视图显示计数）。"""
-    tkey = request.args.get("time", "ctime")
-    typ = request.args.get("type", "image")
+@app.route("/api/filter-counts")
+def api_filter_counts():
+    """联动筛选计数：给定已选的前置条件，返回下一个维度的分布。
+    例：选了"视频"后，返回视频里各日期的数量、各大小档的数量。"""
+    typ = request.args.get("type", "")        # photos / videos / 空=全部
+    fsize = request.args.get("fsize", "")
+    fdate = request.args.get("fdate", "")
+    ftime = request.args.get("ftime", "ctime")
+    tkey = "mtime" if ftime == "mtime" else "ctime"
+
     with LOCK:
-        items = [i for i in state["items"].values() if i["type"] == typ]
-    counts = {}
+        items = [i for i in state["items"].values() if is_mainstream(i)]
+    if typ == "photos":
+        items = [i for i in items if i["type"] == "image"]
+    elif typ == "videos":
+        items = [i for i in items if i["type"] == "video"]
+    if fsize:
+        items = [i for i in items if size_bucket(i)[0] == fsize]
+    if fdate:
+        items = [i for i in items if dbucket(i, tkey)[0] == fdate]
+
+    by_size, by_date = {}, {}
     for it in items:
-        k, _ = dbucket(it, tkey if tkey == "mtime" else "ctime")
-        counts[k] = counts.get(k, 0) + 1
-    return jsonify(counts=counts)
+        bk, bl = size_bucket(it)
+        g = by_size.setdefault(bk, {"key": bk, "label": bl, "count": 0})
+        g["count"] += 1
+        dk, _ = dbucket(it, tkey)
+        by_date[dk] = by_date.get(dk, 0) + 1
+    sizes = sorted(by_size.values(), key=lambda g: SIZE_ORDER.index(g["key"]))
+    dates = sorted(by_date.items(), key=lambda kv: date_rank(kv[0]))
+    return jsonify(total=len(items),
+                   sizes=sizes,
+                   dates=[{"key": k, "label": DATE_LABELS.get(k) or _label_for(k),
+                           "count": c} for k, c in dates])
 
 
 @app.route("/api/home")
@@ -925,6 +947,7 @@ def api_items():
     fsize = request.args.get("fsize", "")
     fdate = request.args.get("fdate", "")
     ftime = request.args.get("ftime", "ctime")       # 时间依据：ctime=创建, mtime=修改
+    scope = request.args.get("scope", "")            # 联动筛选链第一环：photos / videos
     limit = min(int(request.args.get("limit", 400) or 400), 1000)
     offset = max(int(request.args.get("offset", 0) or 0), 0)
     out = get_sorted(view, key, q, sort, order)
@@ -933,9 +956,11 @@ def api_items():
             out = [i for i in out if not is_mainstream(i)]
         elif not q:
             out = [i for i in out if is_mainstream(i)]
-    # 组合筛选（AND）：类型 + 大小 + 日期
-    if ftype:
-        out = [i for i in out if i["ext"].upper() == ftype.upper()]
+    # 组合筛选（AND）：范围（照片/视频）+ 大小 + 日期
+    if scope == "photos":
+        out = [i for i in out if i["type"] == "image"]
+    elif scope == "videos":
+        out = [i for i in out if i["type"] == "video"]
     if fsize:
         out = [i for i in out if size_bucket(i)[0] == fsize]
     if fdate:

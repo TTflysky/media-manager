@@ -82,7 +82,9 @@ const state = {
   idMap: {},           // id -> item（跨视图的选中项解析）
   loaded: 0, total: 0, sizeSum: 0,
   filters: { type: "", size: "", date: "", time: "ctime" },   // 侧栏组合筛选（AND）
-  viewDateCounts: null,     // 照片/视频视图下的日期分组计数（跟随视图）
+  filterCounts: null,       // 联动计数（sizes/dates 分布跟随前置条件）
+  filterScope: "所有项目",
+  viewDateCounts: null,     // （保留字段，已由 filterCounts 取代）
   q: "", sort: "date", order: "desc", layout: "grid",
   scanning: false, overview: null, foldersPayload: null,
 };
@@ -137,23 +139,21 @@ function buildSidebar() {
   }
 
   if (ov) {
-    // 筛选板块：类型/大小/日期三条件 AND 组合（比平铺更精细，也省侧栏空间）
+    // 筛选板块：基于"收藏区"选定的类型（所有项目/照片/视频）继续联动筛选
     const f = state.filters;
-    // 日期下拉的计数跟随当前视图：看视频时只数视频的（避免"昨天(7153)"误导）
-    const inDateCtx = state.view.mode === "photos" || state.view.mode === "videos" || state.view.mode === "tag";
-    const counts = inDateCtx ? (state.viewDateCounts || {}) : null;
+    const fc = state.filterCounts;      // 联动计数（跟随已选类型/大小/日期）
     const opt = (v, label, n) => `<option value="${esc(v)}">${esc(label)}${n != null ? " (" + n.toLocaleString() + ")" : ""}</option>`;
     const timeLabel = f.time === "mtime" ? "修改时间" : "创建时间";
+    const cur = state.view.mode === "filtered" ? "" : "";
     parts.push('<div class="sb-title">筛选</div>');
     parts.push(`<div class="sb-filters">
-      <select id="f-type"><option value="">全部类型</option>${ov.types.map((g) => opt(g.key, g.key, g.count)).join("")}</select>
-      <select id="f-size"><option value="">全部大小</option>${ov.sizes.map((g) => opt(g.key, g.label, g.count)).join("")}</select>
-      <select id="f-date"><option value="">全部日期</option>${ov.dates.map((g) => opt(g.key, g.label, counts ? counts[g.key] : g.count)).join("")}</select>
+      <select id="f-size"><option value="">全部大小</option>${(fc ? fc.sizes : ov.sizes).map((g) => opt(g.key, g.label, g.count)).join("")}</select>
+      <select id="f-date"><option value="">全部日期</option>${(fc ? fc.dates : ov.dates).map((g) => opt(g.key, g.label, g.count)).join("")}</select>
       <select id="f-time" title="时间依据">
         <option value="ctime">按创建时间</option>
         <option value="mtime">按修改时间（复制不变）</option>
       </select>
-      <div class="sb-filter-note">当前依据：${timeLabel}</div>
+      <div class="sb-filter-note">范围：${esc(state.filterScope)} · 依据：${timeLabel}${fc ? " · 命中 " + fc.total.toLocaleString() : ""}</div>
     </div>`);
   }
 
@@ -188,10 +188,12 @@ function buildSidebar() {
     el.value = state.filters[key] || "";
     el.addEventListener("change", () => {
       state.filters[key] = el.value;
+      // 保存当前侧栏滚动位置，联动重画后恢复
+      const st = sb.scrollTop;
       navigate({ mode: "filtered", label: "筛选结果" });
+      setTimeout(() => { sb.scrollTop = st; }, 80);
     });
   };
-  bindF("#f-type", "type");
   bindF("#f-size", "size");
   bindF("#f-date", "date");
   const ft = sb.querySelector("#f-time");
@@ -268,13 +270,28 @@ async function load() {
   clearSel(); state.cut.clear();
   state.idMap = {};
   const v = state.view;
-  // 照片/视频视图：取该视图的日期分组计数，侧栏下拉数字跟随视图
-  if (v.mode === "photos" || v.mode === "videos") {
-    api(`/api/date-counts?type=${v.mode === "photos" ? "image" : "video"}&time=${state.filters.time || "ctime"}`)
-      .then((d) => { state.viewDateCounts = d.counts; buildSidebar(); })
+  // 收藏区（所有项目/照片/视频）= 筛选链的第一环：进入哪个，联动计数就以哪个为范围
+  if (["all", "photos", "videos", "filtered"].includes(v.mode)) {
+    const scopeType = v.mode === "photos" ? "photos" : v.mode === "videos" ? "videos" : "";
+    // 类型维度选择（照片/视频）与筛选状态同步
+    if (["all", "photos", "videos"].includes(v.mode)) state.filters._scope = scopeType;
+    const f = state.filters;
+    const qs = new URLSearchParams({
+      type: scopeType,
+      fsize: state.filters.size || "",
+      fdate: state.filters.date || "",
+      ftime: state.filters.time || "ctime",
+    });
+    api("/api/filter-counts?" + qs)
+      .then((d) => {
+        state.filterCounts = d;
+        state.filterScope = scopeType === "photos" ? "照片" : scopeType === "videos" ? "视频" : "所有项目";
+        buildSidebar();       // 重画下拉计数（注意：buildSidebar 会重建 DOM，值已在 state 中）
+      })
       .catch(() => {});
   } else {
-    state.viewDateCounts = null;
+    state.filterCounts = null;
+    state.filterScope = "";
   }
   highlightSidebar();
   updateHeader();
@@ -405,10 +422,24 @@ const VIEWMAP = { photos: "image", videos: "video", tag: "tag", others: "all_oth
 async function loadItems(v, offset) {
   const vm = VIEWMAP[v.mode] || v.mode;
   const others = v.mode === "others" ? "&others=1" : "";
+  // 联动筛选链：收藏区选的类型（照片/视频/全部）作为第一条件，加上大小/日期/时间依据
+  const scope = v.mode === "filtered"
+    ? (state.filters._scope || "")
+    : (v.mode === "photos" ? "photos" : v.mode === "videos" ? "videos" : "");
+  const map = { photos: "image", videos: "video" };
+  let useView = vm, useKey = encodeURIComponent(v.key || "");
+  if (v.mode === "filtered") {
+    useView = "all";
+    useKey = "";
+  } else if (v.mode === "photos" || v.mode === "videos") {
+    useView = "all";
+    useKey = "";
+  }
+  const scopeParam = scope ? "&scope=" + scope : "";
   const f = state.filters;
-  const combo = `&ftype=${encodeURIComponent(f.type || "")}&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "ctime")}`;
+  const combo = `&fsize=${encodeURIComponent(f.size || "")}&fdate=${encodeURIComponent(f.date || "")}&ftime=${encodeURIComponent(f.time || "ctime")}`;
   const extra = v._sort ? `&sort=${v._sort}&order=${v._order}` : "";
-  const data = await api(`/api/items?view=${vm === "all_others" ? "all" : vm}&key=${encodeURIComponent(v.key || "")}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${combo}${extra}`);
+  const data = await api(`/api/items?view=${useView}&key=${useKey}&q=${encodeURIComponent(state.q)}&sort=${v._sort || state.sort}&order=${v._order || state.order}&limit=${PAGE}&offset=${offset}${others}${scopeParam}${combo}${extra}`);
   state.total = data.total; state.sizeSum = data.size_sum;
   if (offset === 0) {
     state.flat = data.items;
