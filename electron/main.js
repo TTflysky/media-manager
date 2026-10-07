@@ -63,6 +63,15 @@ async function ensureServer() {
     if (await probe()) return;
     await new Promise((r) => setTimeout(r, 400));
   }
+  // 服务起不来：杀掉可能在的半死实例，再试最后一轮
+  try {
+    spawn("taskkill", ["/F", "/IM", "MediaHubServer.exe"], { windowsHide: true, stdio: "ignore" });
+  } catch (e) {}
+  startServer();
+  for (let i = 0; i < 50; i++) {
+    if (await probe()) return;
+    await new Promise((r) => setTimeout(r, 400));
+  }
 }
 
 function createWindow() {
@@ -73,6 +82,7 @@ function createWindow() {
     minHeight: 680,
     frame: false,                       // 无边框：mac 红绿灯就是唯一的窗口控制
     roundedCorners: false,              // 关闭圆角（新版本 Electron 生效）
+    show: false,                        // 就绪后再显示，避免白/报错窗口
     backgroundColor: "#f5f5f7",
     icon: path.join(__dirname, "icon.ico"),
     webPreferences: {
@@ -83,6 +93,19 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.loadURL(URL_);
+  // 首页数据真正可交互后再亮窗口（did-finish-load + 首个 status 200 双确认）
+  win.webContents.on("did-finish-load", async () => {
+    try {
+      const ok = await new Promise((res) => {
+        const req = http.get(URL_ + "/api/status", (r) => res(r.statusCode === 200));
+        req.on("error", () => res(false));
+        req.setTimeout(3000, () => { req.destroy(); res(false); });
+      });
+      if (ok && win && !win.isDestroyed()) win.show();
+    } catch (e) {
+      if (win && !win.isDestroyed()) win.show();
+    }
+  });
   win.once("ready-to-show", () => {
     hardenWindowChrome();
     setTimeout(hardenWindowChrome, 1500);   // 窗口句柄就绪后再补一次

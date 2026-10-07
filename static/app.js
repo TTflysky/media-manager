@@ -90,14 +90,26 @@ const state = {
 };
 
 async function api(path, opts) {
-  const r = await fetch(path, opts);
-  if (!r.ok) {
-    let msg = r.status;
-    try { msg = (await r.json()).error || msg; } catch (e) {}
-    throw new Error(msg);
+  // 同一 GET 请求并发去重：筛选/切换连点时复用在途请求，避免叠加卡顿
+  const key = (opts && opts.method || "GET") + " " + path;
+  if ((!opts || !opts.method || opts.method === "GET") && api._inflight.has(key))
+    return api._inflight.get(key);
+  const r = (async () => {
+    const resp = await fetch(path, opts);
+    if (!resp.ok) {
+      let msg = resp.status;
+      try { msg = (await resp.json()).error || msg; } catch (e) {}
+      throw new Error(msg);
+    }
+    return resp.json();
+  })();
+  if (!opts || !opts.method || opts.method === "GET") {
+    api._inflight.set(key, r);
+    r.finally(() => api._inflight.delete(key));
   }
-  return r.json();
+  return r;
 }
+api._inflight = new Map();
 const jpost = (url, data) => api(url, {
   method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify(data),
@@ -304,6 +316,13 @@ async function load() {
   $("#empty").classList.add("hidden");
   $("#sentinel").classList.add("hidden");
   showEmpty("加载中…", true);
+  // 3 秒未返回给出明确提示（后端正常时远快于此）
+  clearTimeout(load._hintTimer);
+  load._hintTimer = setTimeout(() => {
+    const el = $("#empty p");
+    if (el && !$("#empty").classList.contains("hidden"))
+      el.textContent = "仍在加载（服务繁忙时会稍慢，通常几秒内恢复）…";
+  }, 3000);
 
   try {
     if (v.mode === "home") return await loadHome();
