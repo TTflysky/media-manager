@@ -170,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 -NoRun
 
 > **校验用**（v1.3.9，当前版本）：合并后安装程序为 `158,483,032` 字节，
 > SHA256 = `793FE78AA9F002F6E8A312B258555DCF9AFD7A0DC2DCE8635AB277D5B143B4FC`。
-> （合并脚本在没有 `-Sha256` 参数时也会打印实际值，可自行对照；两个分卷各 `79,239,697` 字节。）
+> （合并脚本在没有 `-Sha256` 参数时也会打印实际值，可自行对照；两个分卷各 `79,241,570` 字节。）
 
 > 视频缩略图依赖 ffmpeg：安装包已内置；源码运行请将 `ffmpeg.exe`/`ffprobe.exe` 放入 `bin/`
 > （下载地址：<https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.0/ffmpeg-win32-x64>）。
