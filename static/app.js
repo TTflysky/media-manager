@@ -1829,6 +1829,144 @@ async function checkUpdate() {
   } catch (e) { /* 离线/接口失败静默 */ }
 }
 
+/* ---------------- 更新面板：真进度条 / 保存路径 / 安装·取消·重试 ----------------
+   老版本只在更新按钮上把文字从「下载中 0%」改到「下载中 40%」，而 47MB 的分卷
+   要整份下完才跳一次 —— 用户看到的就是十几分钟不动、也没有任何提示、更不知道
+   文件落在哪。这里换成常驻小面板，把该给的都给出来。 */
+let _updTimer = null;
+
+function updMB(n) { return (Number(n || 0) / 1048576).toFixed(1); }
+
+function renderUpd(p) {
+  const box = $("#updbox");
+  if (!box) return;
+  p = p || {};
+  state.upd = p;
+  const phase = p.phase || "idle";
+  if (phase === "idle") {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const file = p.file || "";
+  const dir = p.dir || "";
+  const where = file || dir;
+  const whereLine = where
+    ? `<div class="upd-line dim"><span class="upd-link" data-act="reveal" data-path="${esc(where)}">保存位置：${esc(where)}（点这里打开）</span></div>`
+    : "";
+  let html = "";
+  if (phase === "downloading") {
+    const pct = Math.max(0, Math.min(100, p.pct || 0));
+    const bits = [];
+    if (p.total) bits.push(`${updMB(p.done)} / ${updMB(p.total)} MB`);
+    else if (p.done) bits.push(`已下载 ${updMB(p.done)} MB`);
+    if (p.speed) bits.push(`${p.speed} MB/s`);
+    if (p.parts) bits.push(`第 ${p.part || 1}/${p.parts} 分卷`);
+    html =
+      `<div class="upd-h">正在下载更新包<span class="upd-x" data-act="cancel" title="取消下载">✕</span></div>
+       <div class="pbar big"><i style="width:${Math.max(2, pct)}%"></i></div>
+       <div class="upd-line">${pct}%${bits.length ? " · " + bits.join(" · ") : ""}</div>
+       ${whereLine}
+       ${p.error ? `<div class="upd-line err">${esc(p.error)}</div>` : ""}`;
+  } else if (phase === "ready") {
+    state.updPath = file;
+    const name = (file.split("\\").pop() || "");
+    html =
+      `<div class="upd-h">更新包已就绪</div>
+       <div class="upd-line">${esc(name)}${p.total ? "（" + updMB(p.total) + " MB）" : ""}</div>
+       ${whereLine}
+       <div class="upd-btns">
+         <button class="btn primary" data-act="install">立即安装</button>
+         <button class="btn" data-act="later">稍后</button>
+       </div>
+       <div class="upd-line dim">安装时应用会自动退出，装完手动打开即可；资料库与设置都不会丢。</div>`;
+  } else if (phase === "installing") {
+    html = `<div class="upd-h">正在启动安装程序…</div>
+            <div class="upd-line dim">应用即将退出，请稍候。</div>`;
+  } else if (phase === "error") {
+    html =
+      `<div class="upd-h err">更新没有完成</div>
+       <div class="upd-line err">${esc(p.error || "未知错误")}</div>
+       ${whereLine}
+       <div class="upd-btns">
+         <button class="btn primary" data-act="retry">重试下载</button>
+         ${where ? `<button class="btn" data-act="reveal" data-path="${esc(where)}">打开保存位置</button>` : ""}
+         <button class="btn" data-act="close">关闭</button>
+       </div>
+       <div class="upd-line dim">也可以到 Gitee 发布页手动下载 part1/part2，用仓库里的合并脚本安装。</div>`;
+  }
+  box.innerHTML = html;
+  box.classList.remove("hidden");
+}
+
+function startUpdPoll() {
+  if (_updTimer) return;
+  _updTimer = setInterval(async () => {
+    try {
+      const p = await api("/api/update/progress");
+      renderUpd(p);
+      if (p.phase !== "downloading") { clearInterval(_updTimer); _updTimer = null; }
+    } catch (e) { /* 服务重启中，下一拍再说 */ }
+  }, 1000);
+}
+
+// 打开应用时若发现服务端还在下载/已就绪，直接把面板亮出来（不用重新触发）
+async function pollUpdateOnBoot() {
+  try {
+    const p = await api("/api/update/progress");
+    if (p && p.phase && p.phase !== "idle") {
+      renderUpd(p);
+      if (p.phase === "downloading") startUpdPoll();
+    }
+  } catch (e) {}
+}
+
+function bindUpdBox() {
+  const box = $("#updbox");
+  if (!box || box.dataset.bound === "1") return;
+  box.dataset.bound = "1";
+  box.addEventListener("click", async (e) => {
+    const el = e.target.closest("[data-act]");
+    if (!el) return;
+    const act = el.dataset.act;
+    const path = el.dataset.path || state.updPath || (state.upd && state.upd.file) || "";
+    try {
+      if (act === "cancel") {
+        await jpost("/api/update/cancel", {});
+        toast("已请求取消下载（已下完的分卷会保留）");
+        return;
+      }
+      if (act === "close" || act === "later") {
+        box.classList.add("hidden");
+        if (act === "later") toast("更新包已下载，随时点侧栏「检查更新」继续");
+        return;
+      }
+      if (act === "reveal") {
+        if (!path) return toast("还没有下载文件");
+        await jpost("/api/reveal", { path });
+        return;
+      }
+      if (act === "retry") {
+        if (!(state.updAssets || []).length) return toast("请先点「检查更新」再试");
+        await jpost("/api/update/download", { assets: state.updAssets });
+        renderUpd({ phase: "downloading", pct: 0, part: 1, parts: 2, dir: (state.upd || {}).dir });
+        startUpdPoll();
+        return;
+      }
+      if (act === "install") {
+        const exe = state.updPath || path;
+        if (!exe) return toast("找不到更新包");
+        if (!confirm(`现在安装更新？\n\n${exe}\n\n应用会自动退出，安装完成后手动打开即可。`)) return;
+        renderUpd({ phase: "installing", file: exe });
+        await jpost("/api/update/install", { exe });
+        return;
+      }
+    } catch (ex) {
+      toast("操作失败：" + (ex && ex.message || ex));
+    }
+  });
+}
+
 async function checkUpdateFlow() {
   // 点击时实时检查（不用缓存状态），保证反馈准确
   let r = state.updateInfo;
@@ -1836,37 +1974,23 @@ async function checkUpdateFlow() {
     return toast("检查更新失败：无法连接 Gitee（" + e.message + "）");
   }
   if (!r || !r.ok) return toast("检查更新失败：" + ((r && r.error) || "未知错误"));
+  // 已经下好但没装（上次点了"稍后"）→ 直接把面板亮出来
+  try {
+    const p0 = await api("/api/update/progress");
+    if (p0 && p0.phase === "ready" && p0.file) { renderUpd(p0); return; }
+    if (p0 && p0.phase === "downloading") { renderUpd(p0); startUpdPoll(); return; }
+  } catch (e) {}
   if (!r.has_new) {
     return toast(`当前已是最新版本 v${r.current}（Gitee 最新发布 v${r.latest}）`, 3500);
   }
-  const btn = $("#btn-update");
-  btn.dataset.assets = JSON.stringify(r.assets || []);
+  state.updAssets = r.assets || [];
   const latest = r.latest || "";
   const notes = (r.notes || "").slice(0, 400);
-  if (!confirm(`发现新版本 v${latest}，是否现在下载并安装？\n\n更新内容：\n${notes}\n\n（下载约 140MB，完成后自动运行安装程序，配置与数据不会丢失）`)) return;
-  const assets = JSON.parse(btn.dataset.assets || "[]");
-  try { await jpost("/api/update/download", { assets }); } catch (e) { return toast("下载启动失败: " + e.message); }
-  toast("开始下载更新…");
-  const timer = setInterval(async () => {
-    try {
-      const p = await api("/api/update/progress");
-      if (p.phase === "downloading") {
-        btn.textContent = `下载中 ${p.pct}%`;
-      } else if (p.phase === "ready") {
-        clearInterval(timer);
-        if (confirm("更新包已就绪。现在安装吗？\n（应用会自动退出，安装完成后请重新打开）")) {
-          await jpost("/api/update/install", { exe: p.file });
-        } else {
-          btn.textContent = "已下载，点此安装";
-          btn.onclick = async () => { await jpost("/api/update/install", { exe: p.file }); };
-        }
-      } else if (p.phase === "error") {
-        clearInterval(timer);
-        btn.textContent = "有新版本，点击更新";
-        toast("更新失败: " + p.error);
-      }
-    } catch (e) { /* 服务重启中 */ }
-  }, 1200);
+  if (!confirm(`发现新版本 v${latest}，是否现在下载？\n\n更新内容：\n${notes}\n\n包约 95MB；下载完成后会再问你是否安装（不会自动重启）。`)) return;
+  try { await jpost("/api/update/download", { assets: state.updAssets }); }
+  catch (e) { return toast("下载启动失败: " + e.message); }
+  renderUpd({ phase: "downloading", pct: 0, done: 0, total: 0, speed: 0, part: 1, parts: 2 });
+  startUpdPoll();
 }
 
 /* ---------------- 窗口拖拽（手动实现：无边框/最大化都能拖） ---------------- */
@@ -2605,6 +2729,8 @@ function bindGlobal() {
   bindChips();
   pollFeatures();
   pollOps();
+  bindUpdBox();
+  pollUpdateOnBoot();
   $("#chat-close").addEventListener("click", () => toggleChat(false));
   $("#chat-msgs").addEventListener("click", (e) => {
     const rv = e.target.closest("[data-reveal]");

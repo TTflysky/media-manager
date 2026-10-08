@@ -1888,7 +1888,7 @@ def api_reveal_path():
 
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.3.7"
 RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
 # 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")
@@ -1915,7 +1915,83 @@ def _gitee_release_latest():
         with urllib.request.urlopen(urllib.request.Request(url), timeout=15) as r:
             lst = json.loads(r.read().decode("utf-8", "ignore"))
         return lst[0] if lst else {}
-_update_state = {"phase": "idle", "pct": 0, "file": "", "error": ""}
+_update_lock = threading.Lock()
+_UPDATE_UA = "Mozilla/5.0 (MediaHub-Updater)"
+# 进度状态：老版本只有 phase/pct/file，用户看得到的只有按钮上那个几乎不动的百分比。
+# 现在把「已下/总量/速度/当前分卷/落盘目录」都暴露出来，界面才能画真进度条并给出路径。
+_update_state = {"phase": "idle", "pct": 0, "file": "", "error": "", "dir": "",
+                 "done": 0, "total": 0, "speed": 0.0, "part": 0, "parts": 0,
+                 "started": 0.0, "cancel": False}
+
+
+def _upd(**kw):
+    with _update_lock:
+        _update_state.update(kw)
+
+
+def _upd_get():
+    with _update_lock:
+        return dict(_update_state)
+
+
+def _upd_head_len(url):
+    """先探分卷大小：进度条从一开始就有总数，而不是只有个跳来跳去的百分比。"""
+    try:
+        req = urllib.request.Request(url, method="HEAD",
+                                     headers={"User-Agent": _UPDATE_UA})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return int(r.headers.get("Content-Length") or 0)
+    except Exception:
+        return 0
+
+
+def _upd_fetch(url, dst, base_done, grand, want=0, tries=3):
+    """流式下载一份分卷：实时进度 + 超时 + 重试 + 已下完跳过。
+
+    老实现用 urllib.request.urlretrieve()：整份下载期间进度恒为 0%，且没有超时 ——
+    一旦连接卡住（代理/杀软/慢速网络）就永远停在「下载中 0%」，既不报错也不提示，
+    用户只能干等。这里改成流式读 + 每 0.4 秒回写进度 + 30 秒超时 + 3 次重试。
+    """
+    for attempt in range(1, tries + 1):
+        if _upd_get().get("cancel"):
+            raise RuntimeError("已取消下载")
+        try:
+            if want and os.path.isfile(dst) and os.path.getsize(dst) == want:
+                _upd(done=base_done + want, speed=0.0)      # 已下完的份不重下
+                return want
+            req = urllib.request.Request(url, headers={"User-Agent": _UPDATE_UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or want or 0)
+                tmp = dst + ".part"
+                got, t0, last = 0, time.time(), 0.0
+                with open(tmp, "wb") as f:
+                    while True:
+                        chunk = r.read(256 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        if _upd_get().get("cancel"):
+                            raise RuntimeError("已取消下载")
+                        now = time.time()
+                        if now - last > 0.4:
+                            _upd(done=base_done + got,
+                                 speed=round(got / max(now - t0, 0.001) / 1e6, 2),
+                                 pct=int(100.0 * (base_done + got) / grand) if grand else 0)
+                            last = now
+                if total and got != total:
+                    raise IOError("下载不完整：%d/%d 字节" % (got, total))
+                os.replace(tmp, dst)
+                _upd(done=base_done + got, speed=0.0,
+                     pct=int(100.0 * (base_done + got) / grand) if grand else 0)
+                return got
+        except Exception as ex:
+            if _upd_get().get("cancel"):
+                raise RuntimeError("已取消下载")
+            if attempt >= tries:
+                raise RuntimeError("下载失败（已重试 %d 次）：%s" % (tries, ex))
+            _upd(error="第 %d 次下载失败，正在重试：%s" % (attempt, ex))
+            time.sleep(2 * attempt)
 
 
 @app.route("/api/update/check")
@@ -1936,43 +2012,61 @@ def api_update_check():
 
 @app.route("/api/update/progress")
 def api_update_progress():
-    return jsonify(_update_state)
+    return jsonify(_upd_get())
 
 
 def _update_worker(assets):
-    """后台下载 white 分卷并合并成完整安装程序（Gitee 单附件 100MB 限制 -> 分卷方案）。"""
+    """后台下载分卷并合并成完整安装程序（Gitee 单附件 100MB 限制 -> 分卷方案）。"""
     try:
-        _update_state.update(phase="downloading", pct=0, file="", error="")
+        _upd(phase="downloading", pct=0, file="", error="", done=0, total=0,
+             speed=0.0, part=0, parts=0, started=time.time(), cancel=False)
         p1 = next((a for a in assets if "part1" in (a.get("name") or "")), None)
         if not p1:
             raise RuntimeError("最新 Release 未找到分卷附件")
         base = p1["name"].replace(".part1.rar", "")
-        url1 = p1["url"]
-        url2 = next((a["url"] for a in assets
-                     if a.get("name") == base + ".part2.rar"), None)
+        urls = [p1["url"]]
+        u2 = next((a["url"] for a in assets
+                   if a.get("name") == base + ".part2.rar"), None)
+        if u2:
+            urls.append(u2)
         tmp = os.path.join(DATA_DIR, "update")
         os.makedirs(tmp, exist_ok=True)
+        _upd(dir=tmp, parts=len(urls))
         import struct
-        chunks = []
-        for i, url in enumerate((url1, url2), 1):
-            dst = os.path.join(tmp, base + ".part%d.rar" % i)
-            urllib.request.urlretrieve(url, dst)
+        wants = [_upd_head_len(u) for u in urls]
+        grand = sum(wants)
+        _upd(total=grand)
+        chunks, fname, base_done = [], "", 0
+        for i, (url, want) in enumerate(zip(urls, wants), 1):
+            dst = os.path.join(tmp, "%s.part%d.rar" % (base, i))
+            _upd(part=i, file=dst)          # 停在当前分卷文件上，界面能"打开所在文件夹"
+            got = _upd_fetch(url, dst, base_done, grand, want)
             data = open(dst, "rb").read()
             magic = b"MHPART" + bytes([1, 0, 0, 0])
             off = data.find(magic)
             if off < 0:
-                raise RuntimeError("分卷损坏: part%d" % i)
+                raise RuntimeError("分卷损坏：part%d（可重试，或到 Gitee 发布页手动下载）" % i)
             n, nl = struct.unpack("<II", data[off + len(magic): off + len(magic) + 8])
-            fname = data[off + len(magic) + 8: off + len(magic) + 8 + nl].decode("utf-8")
+            nm = data[off + len(magic) + 8: off + len(magic) + 8 + nl].decode("utf-8")
             chunks.append(data[off + len(magic) + 8 + nl + 8:])
-            _update_state.update(pct=int(i / 2 * 80), file="分卷 %d/2" % i)
+            fname = nm or fname
+            base_done += got
         merged = os.path.join(tmp, fname)
         with open(merged, "wb") as f:
             for c in chunks:
                 f.write(c)
-        _update_state.update(phase="ready", pct=100, file=merged)
+        if os.path.getsize(merged) != sum(len(c) for c in chunks):
+            raise RuntimeError("合并结果大小异常")
+        _upd(phase="ready", pct=100, file=merged, speed=0.0)
     except Exception as ex:
-        _update_state.update(phase="error", error=str(ex))
+        _upd(phase="error", error=str(ex), speed=0.0)
+
+
+@app.route("/api/update/cancel", methods=["POST"])
+def api_update_cancel():
+    """取消下载（已下完的分卷保留，重试时不会重下）。"""
+    _upd(cancel=True)
+    return jsonify(ok=True)
 
 
 @app.route("/api/update/download", methods=["POST"])
@@ -1981,7 +2075,7 @@ def api_update_download():
     assets = data.get("assets") or []
     if not assets:
         return jsonify(ok=False, error="没有附件清单"), 400
-    if _update_state.get("phase") == "downloading":
+    if _upd_get().get("phase") == "downloading":
         return jsonify(ok=True, already=True)
     threading.Thread(target=_update_worker, args=(assets,), daemon=True).start()
     return jsonify(ok=True)
@@ -1991,7 +2085,7 @@ def api_update_download():
 def api_update_install():
     """运行下载合并好的安装程序（静默升级），随后退出当前应用。"""
     data = request.get_json(force=True) or {}
-    exe = data.get("exe") or _update_state.get("file") or ""
+    exe = data.get("exe") or _upd_get().get("file") or ""
     if not exe or not os.path.isfile(exe):
         return jsonify(ok=False, error="安装包不存在"), 404
     subprocess.Popen([exe], close_fds=True)

@@ -1,0 +1,26 @@
+﻿  • electron-builder  version=24.13.3 os=10.0.26200
+  • loaded configuration  file=package.json ("build" field)
+  • packaging       platform=win32 arch=x64 electron=31.7.7 appOutDir=release\win-unpacked
+  • downloading     url=https://npmmirror.com/mirrors/electron/31.7.7/electron-v31.7.7-win32-x64.zip size=111 MB parts=8
+  ⨯ open C:\Users\Administrator\AppData\Local\electron\Cache\795157391.zip.part6: Access is denied.
+github.com/develar/go-fs-util.CloseAndCheckError
+	/Volumes/data/go/pkg/mod/github.com/develar/go-fs-util@v0.0.0-20190620175131-69a2d4542206/fs.go:117
+github.com/develar/app-builder/pkg/download.(*Part).download
+	/Volumes/data/Documents/app-builder/pkg/download/Part.go:57
+github.com/develar/app-builder/pkg/download.(*Downloader).DownloadResolved.func1.1
+	/Volumes/data/Documents/app-builder/pkg/download/downloader.go:155
+github.com/develar/app-builder/pkg/util.MapAsyncConcurrency.func2
+	/Volumes/data/Documents/app-builder/pkg/util/async.go:68
+runtime.goexit
+	/usr/local/Cellar/go/1.17/libexec/src/runtime/asm_amd64.s:1581  
+  ⨯ L:\DSH日常问题\_inbox\media-manager\electron\node_modules\app-builder-bin\win\x64\app-builder.exe process failed ERR_ELECTRON_BUILDER_CANNOT_EXECUTE
+Exit code:
+1  failedTask=build stackTrace=Error: L:\DSH日常问题\_inbox\media-manager\electron\node_modules\app-builder-bin\win\x64\app-builder.exe process failed ERR_ELECTRON_BUILDER_CANNOT_EXECUTE
+Exit code:
+1
+    at ChildProcess.<anonymous> (L:\DSH日常问题\_inbox\media-manager\electron\node_modules\builder-util\src\util.ts:252:14)
+    at Object.onceWrapper (node:events:631:26)
+    at ChildProcess.emit (node:events:509:28)
+    at ChildProcess.cp.emit (L:\DSH日常问题\_inbox\media-manager\electron\node_modules\cross-spawn\lib\enoent.js:34:29)
+    at maybeClose (node:internal/child_process:1124:16)
+    at Process.ChildProcess._handle.onexit (node:internal/child_process:306:5)
