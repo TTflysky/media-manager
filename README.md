@@ -149,8 +149,8 @@ powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 -NoRun
 首次启动要求选择主盘/次盘。关闭窗口即退出应用；重复双击会自动附加到已开窗口。
 网页模式仍保留：`set MEDIAHUB_WEB=1`。
 
-> **校验用**（v1.3.8，当前版本）：合并后安装程序为 `158,476,035` 字节，
-> SHA256 = `3030211D64DC428501FF345EFD7880776EF66822F403AD81716F3158B8D33E8D`。
+> **校验用**（v1.3.8，当前版本）：合并后安装程序为 `158,476,829` 字节，
+> SHA256 = `18FD06E10E0DF3B0BBC79CC137C401B26C4B4A3DDAB002D9CC7D48A7765EA619`。
 > （合并脚本在没有 `-Sha256` 参数时也会打印实际值，可自行对照；两个分卷各 `79,239,697` 字节。）
 
 > 视频缩略图依赖 ffmpeg：安装包已内置；源码运行请将 `ffmpeg.exe`/`ffprobe.exe` 放入 `bin/`

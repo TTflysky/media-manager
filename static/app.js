@@ -969,11 +969,13 @@ function bindCardEvents(el, flat, idx) {
     //   items.map((i) => i.path)
     const paths = ids.map((x) => (state.idMap[x] || {}).path).filter(Boolean);
     if (paths.length && window.desktop && window.desktop.startDragFile) {
-      // ⚠ 这里**不要** e.preventDefault()。曾经预防过默认行为，结果一旦 startDrag 没起拖，
-      // 网页拖拽也被一起取消，变成"完全拖不动"（实测反馈）。现在两条路并存：
-      //   startDrag 成功 -> 系统拖拽接管（可拖到资源管理器 / 其它程序 / 浏览器上传区）
-      //   startDrag 没成功 -> 原来的网页拖拽照旧，内部移动不受影响
-      // 内部"拖到文件夹 = 移动"两条路都认：网页拖拽读 text/mh-ids，系统拖拽读 Files（见 handleMoveDrop）
+      // 必须 preventDefault：让这一次拖拽**只由系统 OLE 拖拽**承担。
+      // 踩过的坑：不 preventDefault 时网页拖拽与系统拖拽同时进行、OLE 状态打架，
+      // 主进程会被原生层直接终结（没有日志也没有 crash dump，表现是"拖一下应用就没了"）。
+      // 之所以现在能安全 preventDefault，是因为上面的 paths 已经是真实路径 —— 早先
+      // paths 是条目对象、会被主进程过滤成空，startDrag 起不来，再 preventDefault 就是
+      // "完全拖不动"。内部"拖到文件夹 = 移动"照样可用：系统拖拽带 Files，handleMoveDrop 认。
+      e.preventDefault();
       window.desktop.startDragFile(paths);
     }
   });
