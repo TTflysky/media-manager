@@ -12,13 +12,13 @@
     "MHPART" + 01 00 00 00        6+4  字节魔数与格式版本
     uint32  分卷总数                    小端
     uint32  文件名长度                  小端（UTF-8 字节数）
-    bytes   文件名                      UTF-8，例如 资料管家-Setup-1.3.7.exe
+    bytes   文件名                      UTF-8，例如 资料管家-Setup-1.3.8.exe
     bytes   保留 8 字节
     bytes   负载                       各分卷负载按顺序拼接即为完整文件
 
   用法示例：
     # 默认每卷上限 90MB（留出 Gitee 100MB 的余量）
-    powershell -ExecutionPolicy Bypass -File MediaHub-Setup-split.ps1 -File .\资料管家-Setup-1.3.7.exe
+    powershell -ExecutionPolicy Bypass -File MediaHub-Setup-split.ps1 -File .\资料管家-Setup-1.3.8.exe
 
     # 指定每卷上限
     powershell -ExecutionPolicy Bypass -File MediaHub-Setup-split.ps1 -File .\x.exe -ChunkMB 45

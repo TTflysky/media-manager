@@ -10,13 +10,13 @@
   "MHPART" + 01 00 00 00        6+4  字节魔数与格式版本
   uint32  分卷总数                    小端
   uint32  文件名长度                  小端（UTF-8 字节数）
-  bytes   文件名                      UTF-8，例如 资料管家-Setup-1.3.4.exe
+  bytes   文件名                      UTF-8，例如 资料管家-Setup-1.3.8.exe
   bytes   保留 8 字节
   bytes   负载                       各分卷负载按顺序拼接即为完整文件
 
 用法示例：
   python MediaHub-Setup-merge.py                                  # 下载最新分卷并合并
-  python MediaHub-Setup-merge.py --tag v1.3.4                     # 指定版本
+  python MediaHub-Setup-merge.py --tag v1.3.8                     # 指定版本
   python MediaHub-Setup-merge.py --parts a.part1.rar b.part2.rar  # 合并本地分卷
   python MediaHub-Setup-merge.py --install-dir "D:\\资料管家"        # 指定安装目录
   python MediaHub-Setup-merge.py --no-run                         # 只合并
@@ -172,7 +172,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         description="资料管家 MediaHub 发布分卷合并 / 一键安装",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--tag", default="latest", help="版本标签，如 v1.3.4；默认最新 Release")
+    ap.add_argument("--tag", default="latest", help="版本标签，如 v1.3.8；默认最新 Release")
     ap.add_argument("--dir", default="", help="分卷下载 / 合并输出目录，默认脚本所在目录")
     ap.add_argument("--parts", nargs="+", default=[], help="本地已有的分卷路径；给了就不再联网下载")
     ap.add_argument("--sha256", default="", help="期望的 SHA256，用于校验合并结果")

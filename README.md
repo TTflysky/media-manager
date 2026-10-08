@@ -128,7 +128,7 @@ Gitee 单个附件上限 100MB，所以安装程序被切成若干分卷（**当
 ```powershell
 # 用本地已经下好的两个分卷
 powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 `
-    -Parts .\MediaHub-Setup-1.3.4.part1.rar,.\MediaHub-Setup-1.3.4.part2.rar
+    -Parts .\MediaHub-Setup-1.3.8.part1.rar,.\MediaHub-Setup-1.3.8.part2.rar
 
 # 指定安装目录（安装器支持 /D 覆盖默认的 %LOCALAPPDATA%\Programs）
 powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 -InstallDir "D:\资料管家"
@@ -213,7 +213,7 @@ npm run dist           # 校验 server-bin（存在性 + 与 app.py 同步）→
 ```powershell
 # 默认每卷上限 90MB（Gitee 附件上限 100MB，留余量）
 powershell -ExecutionPolicy Bypass -File MediaHub-Setup-split.ps1 `
-    -File .\electron\release\资料管家-Setup-1.3.7.exe
+    -File .\electron\release\资料管家-Setup-1.3.8.exe
 ```
 
 切完会把 `资料管家-Setup-<版本>.partN.rar` 放在安装包同目录，并打印每个分卷的
