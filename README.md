@@ -153,7 +153,12 @@ npm run dist        # 先自检 server-bin → 再 electron-builder → release/
   `cmd / tasklist / find` —— 后者在中文镜像名下会误判成"应用正在运行"，
   导致安装永久卡在「无法关闭」重试框、静默安装直接退出且什么都不装；
 - 启动时清理「卸载程序已不存在」的旧版本注册表残留，避免
-  `Failed to uninstall old application files. ...: 2`（2 = 找不到文件）而装不上。
+  `Failed to uninstall old application files. ...: 2`（2 = 找不到文件）而装不上；
+- **兜底重建快捷方式**：electron-builder 的"保持快捷方式"机制在
+  `HKCU\Software\<APP_GUID>` 写了 `KeepShortcuts=true` 后，就只会重命名已存在的
+  旧链接、不再重建 —— 图标一旦被上一版卸载器或清理工具删掉，之后每次安装都不会
+  再出现。桌面用官方开关 `createDesktopShortcut: "always"` 兜住，开始菜单没有对应
+  开关，所以由 `customInstall` 统一补齐。
 
 > ⚠ `installer.nsh` 含中文注释，**必须保持 UTF-8 with BOM**：makensis 靠 BOM
 > 判定源码编码，去掉 BOM 会按 ANSI 码页解码并可能连带解析失败

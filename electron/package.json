@@ -39,7 +39,7 @@
     "nsis": {
       "oneClick": true,
       "perMachine": false,
-      "createDesktopShortcut": true,
+      "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "资料管家",
       "artifactName": "资料管家-Setup-${version}.exe",

@@ -89,3 +89,36 @@
   ${endIf}
   mhStaleDone:
 !macroend
+
+; ---------------------------------------------------------------------------
+; 3) 兜底重建快捷方式
+;
+; 现象：装完之后桌面和开始菜单都没有「资料管家」图标，程序本身能跑。
+;
+; 原因：electron-builder 的"保持快捷方式"机制。每次安装都会在
+;   HKCU\Software\<APP_GUID> 写 KeepShortcuts=true；
+;   而 installSection 里 ${if} $keepShortcuts == "true" 时，addDesktopLink /
+;   addStartMenuLink **只会重命名已存在的旧链接，不会重建**。旧链接一旦被删
+;   （被上一版的卸载器删掉、被清理工具删掉、或用户自己删了），此后每次安装
+;   都不会再出现 —— 桌面可以用官方开关 createDesktopShortcut:"always"
+;   （即定义 RECREATE_DESKTOP_SHORTCUT）兜住，开始菜单没有对应开关。
+;
+; 处理：本宏在 addStartMenuLink / addDesktopLink 之后执行，缺哪个就补哪个。
+; ---------------------------------------------------------------------------
+!macro customInstall
+  ${ifNot} ${FileExists} "$newDesktopLink"
+    DetailPrint `Recreating desktop shortcut: $newDesktopLink`
+    CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+    ClearErrors
+    WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+  ${endIf}
+
+  ${ifNot} ${FileExists} "$newStartMenuLink"
+    DetailPrint `Recreating start menu shortcut: $newStartMenuLink`
+    CreateShortCut "$newStartMenuLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+    ClearErrors
+    WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
+  ${endIf}
+
+  System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+!macroend
