@@ -2116,6 +2116,33 @@ def api_delete():
     return jsonify(ok=True, done=done, errors=errors)
 
 
+@app.route("/api/stat")
+def api_stat():
+    """报告一个路径在磁盘上的真实类型 —— 供"点路径链接正确定位"用。
+
+    为什么需要：前端光看字符串猜不出目录还是文件（"6款"没有点、"9.11.12.13" 有点，
+    纯靠扩展名会把带点的文件夹当成文件），猜错就会多跳/少跳一层。
+    """
+    p = (request.args.get("path") or "").strip()
+    if not p:
+        abort(400)
+    p = os.path.normpath(p)
+    is_dir = os.path.isdir(p)
+    out = {
+        "path": p,
+        "exists": os.path.exists(p),
+        "is_dir": is_dir,
+        "is_file": os.path.isfile(p),
+        "name": os.path.basename(p) or p,
+    }
+    if not is_dir:
+        try:
+            out["size"] = os.path.getsize(p)
+        except OSError:
+            out["exists"] = False
+    return jsonify(out)
+
+
 @app.route("/api/reveal", methods=["POST"])
 def api_reveal():
     data = request.get_json(force=True)
@@ -2162,7 +2189,7 @@ def api_reveal_path():
 
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
-APP_VERSION = "1.3.9"
+APP_VERSION = "1.3.10"
 RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
 # 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")

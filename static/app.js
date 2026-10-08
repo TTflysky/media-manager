@@ -1279,7 +1279,7 @@ function renderQL() {
     const loc = $("#ql-rows .v.link");
     if (loc) loc.addEventListener("click", () => {
       closeQL();
-      navigate({ mode: "folder", path: loc.parentNode ? require_dir(it.path) : "", label: "" });
+      goPath(it.path);      // 文件 → 进父目录并选中它（与 AI 回复里的路径链接同一套逻辑）
     });
   }).catch(() => {});
   const simBtn = $("#ql-sim");
@@ -1362,6 +1362,43 @@ function makeProxy(stage, it) {
     else hint.textContent = "生成超时 —— 可点下面用系统播放器打开";
   };
   step();
+}
+
+/* 点击路径链接：先问磁盘上的真实类型，再决定"进入目录"还是"进父目录并选中文件"。
+   以前无条件 require_dir()，目录链接会被多剥一层（点 F:\a\b 落到 F:\a）；
+   也修掉"路径已不存在却跳到别处"——那种情况现在会明确提示。 */
+async function goPath(raw) {
+  const p = String(raw || "").trim().replace(/[\\/]+$/, "");
+  if (!p) return;
+  let r = null;
+  try { r = await api("/api/stat?path=" + encodeURIComponent(p)); } catch (e) { r = null; }
+  if (r && r.is_dir) {
+    navigate({ mode: "folder", path: p, label: p });
+    toast("已进入文件夹：" + (r.name || p));
+    return;
+  }
+  if (r && !r.exists) {
+    toast("这个位置现在不存在了：" + p);
+    return;
+  }
+  const dir = require_dir(p);
+  navigate({ mode: "folder", path: dir, label: dir });
+  const name = p.split(/[\\/]/).pop();
+  setTimeout(() => {
+    const low = p.toLowerCase();
+    const el = [...document.querySelectorAll("#grid .card, #listview .lrow")].find((x) => {
+      const it = state.idMap[x.dataset.id];
+      return it && it.path && it.path.toLowerCase() === low;
+    });
+    if (el) {
+      clearSel(); state.sel.add(el.dataset.id); state.anchor = 0;
+      applySelClasses(); updateStatusbar();
+      el.scrollIntoView({ block: "center" });
+      toast("已定位到 " + name);
+    } else {
+      toast("已打开所在文件夹");
+    }
+  }, 700);
 }
 
 function noprev(stage, it) {
@@ -2860,30 +2897,7 @@ function bindGlobal() {
     }
     const pl = e.target.closest(".plink");
     if (!pl) return;
-    const p = (pl.dataset.path || "").replace(/[\\/]+$/, "");
-    if (!p) return;
-    // 点击路径 → 在客户端内定位（文件跳到所在文件夹并选中；目录直接进入）
-    const dir = require_dir(p);
-    navigate({ mode: "folder", path: dir, label: dir });
-    const isFile = /\.[A-Za-z0-9]{1,6}$/.test(p.split(/[\/]/).pop() || "");
-    if (isFile) {
-      // 进入目录后按名字高亮该文件
-      setTimeout(() => {
-        const name = p.split(/[\/]/).pop();
-        const el = [...document.querySelectorAll("#grid .card, #listview .lrow")]
-          .find((x) => (x.textContent || "").includes(name));
-        if (el) {
-          clearSel(); state.sel.add(el.dataset.id); state.anchor = 0;
-          applySelClasses(); updateStatusbar();
-          el.scrollIntoView({ block: "center" });
-          toast("已定位到 " + name);
-        } else {
-          toast("已打开文件夹");
-        }
-      }, 700);
-    } else {
-      toast("已进入文件夹");
-    }
+    goPath(pl.dataset.path);      // 目录进目录、文件进父目录并选中、不存在就明说
   });
   $("#im-ai").innerHTML = I.ai + "AI 识别";
   $("#im-ai").addEventListener("click", aiSuggest);
