@@ -1250,7 +1250,12 @@ function renderQL() {
   } else {
     stage.innerHTML = `<video src="${src}" controls autoplay muted></video>`;
     const v = stage.querySelector("video");
-    v.onerror = () => noprev(stage, it);
+    let triedProxy = false;
+    v.onerror = () => {
+      if (triedProxy) return noprev(stage, it);
+      triedProxy = true;      // 原片解不了（多为 HEVC 10-bit）→ 让后端转一小段可播的来
+      makeProxy(stage, it);
+    };
     v.play().catch(() => {});
   }
 
@@ -1311,6 +1316,54 @@ function require_dir(p) {
   const i = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
   return i > 0 ? p.slice(0, i) : p;
 }
+/* 浏览器解不了这个视频编码（大疆原片多为 HEVC/H.265 10-bit）时，
+   让后端用自带的 ffmpeg 转一小段 720p H.264 来预览 —— 只生成一次，之后走缓存。 */
+function makeProxy(stage, it) {
+  const ext = esc((it.ext || "").toUpperCase());
+  stage.innerHTML =
+    `<div class="noprev">${I.film}<span class="bigext">${ext}</span>` +
+    `<span>浏览器解不了这个编码（大疆原片多为 HEVC/H.265 十位）</span>` +
+    `<span class="muted" id="proxy-hint">正在生成可播放预览（720p · 前 20 秒）…</span>` +
+    `<div style="width:240px;height:6px;background:#e9e9ee;border-radius:3px;overflow:hidden;margin-top:8px">` +
+    `<i id="proxy-bar" style="display:block;height:100%;width:0%;background:#4a8cff;transition:width .3s"></i></div>` +
+    `<button class="btn" id="ql-open-default" style="margin-top:10px">用系统播放器打开</button></div>`;
+  const hint = stage.querySelector("#proxy-hint");
+  const bar = stage.querySelector("#proxy-bar");
+  const btn = stage.querySelector("#ql-open-default");
+  if (btn) btn.addEventListener("click", async () => {
+    await jpost("/api/open_default", { id: it.id, path: it.path });
+    toast("已用系统默认程序打开");
+  });
+  let n = 0;
+  const step = async () => {
+    n++;
+    let r = null;
+    try { r = await jpost("/api/proxy", { id: it.id, path: it.path }); } catch (e) { r = null; }
+    if (!stage.isConnected) return;                    // Quick Look 已关闭
+    if (!r) { hint.textContent = "预览服务没响应 —— 可点下面用系统播放器打开"; return; }
+    if (r.status === "ready" && r.url) {
+      stage.innerHTML = `<video src="${r.url}" controls autoplay muted></video>`;
+      const v = stage.querySelector("video");
+      v.onerror = () => noprev(stage, it);
+      v.play().catch(() => {});
+      toast(r.cached ? "播放的是已缓存预览（720p · 前 20 秒）" : "预览已生成（720p · 前 20 秒）");
+      return;
+    }
+    if (r.status === "error") {
+      hint.textContent = "预览生成失败：" + (r.error || "未知原因") + " —— 可点下面用系统播放器打开";
+      bar.style.background = "#e05252";
+      bar.style.width = "100%";
+      return;
+    }
+    bar.style.width = Math.max(4, r.progress || 0) + "%";
+    hint.textContent = (r.status === "queued" ? "排队中… " : "正在生成可播放预览… ")
+      + (r.progress || 0) + "%（源片是 4K 十位，转码要等一会儿）";
+    if (n < 300) setTimeout(step, 800);
+    else hint.textContent = "生成超时 —— 可点下面用系统播放器打开";
+  };
+  step();
+}
+
 function noprev(stage, it) {
   const isVideo = it.type === "video";
   const hint = isVideo

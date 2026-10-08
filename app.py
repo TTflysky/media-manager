@@ -1714,6 +1714,191 @@ def api_file():
         abort(403)   # 只允许读取媒体文件
     return send_file(path, conditional=True)   # 支持 Range，视频可拖动播放
 
+# ---------------------------------------------------------------- 视频预览代理
+# 为什么需要：大疆原片基本是 HEVC/H.265 10-bit（yuv420p10le）4K，单个十几 GB。
+# Chromium 解不了这个编码；就算能解，硬播 16GB 原片也无法流畅拖动。
+# 做法：用应用自带的 ffmpeg 转一小段 720p H.264 存成缓存，播放它。
+PROXY_DIR = os.path.join(CACHE_DIR, "proxies")
+PROXY_SECONDS = 20                 # 默认只转前 20 秒（够看清是哪条素材）
+PROXY_MAX_BYTES = 2 * 1024 * 1024 * 1024      # 缓存上限 2GB，超出删最旧的
+PROXY_JOBS = {}                    # key -> {status, progress, error}
+PROXY_LOCK = threading.Lock()
+proxy_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="proxy")
+
+
+def proxy_key_for(path, seconds):
+    """缓存键：路径 + 大小 + 修改时间 + 片段长度（源文件变了会自动重做）。"""
+    try:
+        st = os.stat(path)
+        raw = "%s|%d|%d|%d" % (os.path.normcase(path), st.st_size, int(st.st_mtime), seconds)
+    except OSError:
+        raw = "%s|%d" % (os.path.normcase(path), seconds)
+    return hashlib.md5(raw.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def proxy_out_for(path, seconds):
+    return os.path.join(PROXY_DIR, proxy_key_for(path, seconds) + ".mp4")
+
+
+def _proxy_trim_cache():
+    """缓存超上限时删最旧的一些（避免无限增长）。"""
+    try:
+        files = []
+        total = 0
+        for n in os.listdir(PROXY_DIR):
+            if not n.endswith(".mp4"):
+                continue
+            p = os.path.join(PROXY_DIR, n)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            files.append((st.st_mtime, st.st_size, p))
+            total += st.st_size
+        if total <= PROXY_MAX_BYTES:
+            return
+        files.sort()
+        for _, size, p in files:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+            total -= size
+            if total <= PROXY_MAX_BYTES * 0.8:
+                break
+    except OSError:
+        pass
+
+
+def build_proxy(key, path, seconds):
+    """在后台把源片前 seconds 秒转成 720p H.264（浏览器可播）。"""
+    out = os.path.join(PROXY_DIR, key + ".mp4")
+    tmp = out + ".part"
+    with PROXY_LOCK:
+        PROXY_JOBS.setdefault(key, {}).update(status="building", progress=0, error="")
+    try:
+        os.makedirs(PROXY_DIR, exist_ok=True)
+        _proxy_trim_cache()
+        if not FFMPEG:
+            raise RuntimeError("缺少 ffmpeg")
+        for p in (tmp, out + ".part.mp4"):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        cmd = [
+            FFMPEG, "-y", "-nostdin", "-loglevel", "error",
+            "-progress", "pipe:1",
+            "-i", path,
+            "-t", str(seconds),
+            "-vf", "scale=-2:720",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+            "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.1",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            "-f", "mp4", tmp,
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        total_us = max(1, seconds * 1000000)
+        try:
+            for line in proc.stdout:
+                s = line.decode("utf-8", "ignore").strip()
+                if s.startswith("out_time_us="):
+                    v = s.split("=", 1)[1]
+                    if v.isdigit():
+                        with PROXY_LOCK:
+                            PROXY_JOBS.setdefault(key, {})["progress"] = min(99, int(int(v) * 100 / total_us))
+                elif s == "progress=end":
+                    break
+        except Exception:
+            pass
+        try:
+            code = proc.wait(timeout=900)
+        except Exception:
+            proc.kill()
+            code = -1
+        err = b""
+        try:
+            err = proc.stderr.read() or b""
+        except Exception:
+            err = b""
+        ok = code == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 1024
+        if ok:
+            os.replace(tmp, out)
+            with PROXY_LOCK:
+                PROXY_JOBS.setdefault(key, {}).update(status="ready", progress=100, error="")
+            log("视频预览已生成: %s (%.1f MB)" % (os.path.basename(out), os.path.getsize(out) / 1048576.0))
+        else:
+            msg = (err.decode("utf-8", "ignore") or "").strip().splitlines()
+            msg = msg[-1][:200] if msg else ("ffmpeg 退出码 %s" % code)
+            with PROXY_LOCK:
+                PROXY_JOBS.setdefault(key, {}).update(status="error", progress=0, error=msg)
+            log("视频预览生成失败: %s -> %s" % (os.path.basename(path), msg))
+    except Exception as e:
+        with PROXY_LOCK:
+            PROXY_JOBS.setdefault(key, {}).update(status="error", progress=0, error=str(e)[:200])
+        log("视频预览生成异常: %s" % e)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
+@app.route("/api/proxy", methods=["GET", "POST"])
+def api_proxy():
+    """生成 / 查询「可播放预览」：720p H.264，默认前 20 秒，缓存复用。"""
+    data = (request.get_json(silent=True) or {}) if request.method == "POST" else {}
+    path = data.get("path") or request.args.get("path", "")
+    if not path:
+        iid = data.get("id") or request.args.get("id", "")
+        item = state["items"].get(iid) if iid else None
+        path = item["path"] if item else ""
+    if not path or not os.path.isfile(path):
+        abort(404)
+    if os.path.splitext(path)[1].lower() not in VID_EXTS:
+        abort(403)
+    try:
+        seconds = int(data.get("seconds") or request.args.get("seconds") or PROXY_SECONDS)
+    except (TypeError, ValueError):
+        seconds = PROXY_SECONDS
+    seconds = max(3, min(600, seconds))
+    if not FFMPEG:
+        return jsonify(ok=False, status="error", error="缺少 ffmpeg，无法生成预览")
+    key = proxy_key_for(path, seconds)
+    out = os.path.join(PROXY_DIR, key + ".mp4")
+    url = "/api/proxy/file?key=" + key
+    if os.path.exists(out) and os.path.getsize(out) > 1024:
+        return jsonify(ok=True, status="ready", progress=100, url=url, cached=True, seconds=seconds)
+    want_start = (request.method == "POST") or (request.args.get("start") == "1")
+    with PROXY_LOCK:
+        j = PROXY_JOBS.get(key)
+        if j is None and want_start:
+            j = {"status": "queued", "progress": 0, "error": ""}
+            PROXY_JOBS[key] = j
+            proxy_pool.submit(build_proxy, key, path, seconds)
+        if j is None:
+            j = {"status": "missing", "progress": 0, "error": ""}
+        status = j.get("status", "queued")
+        progress = j.get("progress", 0)
+        errmsg = j.get("error", "")
+    return jsonify(ok=(status != "error"), status=status, progress=progress, error=errmsg,
+                   url=(url if status == "ready" else None), cached=False, seconds=seconds)
+
+
+@app.route("/api/proxy/file")
+def api_proxy_file():
+    key = request.args.get("key", "")
+    if not re.match(r"^[0-9a-f]{32}$", key):
+        abort(400)                              # 只允许我们自己生成的键，杜绝路径穿越
+    p = os.path.join(PROXY_DIR, key + ".mp4")
+    if not os.path.isfile(p):
+        abort(404)
+    return send_file(p, mimetype="video/mp4", conditional=True)
+
 
 def _exif_str(v):
     if isinstance(v, bytes):
@@ -1977,7 +2162,7 @@ def api_reveal_path():
 
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
-APP_VERSION = "1.3.8"
+APP_VERSION = "1.3.9"
 RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
 # 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")
