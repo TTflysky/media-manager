@@ -5,3 +5,6 @@
 # PowerShell 脚本用 CRLF；另注意 MediaHub-Setup-merge.ps1 必须保存为 UTF-8 with BOM，
 # 否则 PowerShell 5.1 会按 ANSI 码页解码，中文变乱码并连带解析失败。
 *.ps1 text eol=crlf
+
+# NSIS 片段：# 含中文注释，必须保存为 UTF-8 with BOM（makensis 靠 BOM 判定编码）
+*.nsh text eol=crlf
