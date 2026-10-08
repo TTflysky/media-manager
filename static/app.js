@@ -540,12 +540,28 @@ function updateBtns() {
 const PAGE = 120;
 
 function highlightSidebar() {
-  const v = state.view;
-  document.querySelectorAll("#sidebar .sb-item").forEach((el) => {
+  const v = state.view || {};
+  const f = state.filters || {};
+
+  // 1) item() 渲染出来的行：按当前视图高亮
+  document.querySelectorAll("#sidebar .sb-item[data-mode]").forEach((el) => {
     const match = v.mode === "folder"
       ? el.dataset.mode === "folder" && el.dataset.path === v.path
       : el.dataset.mode === v.mode && (el.dataset.key || "") === (v.key || "");
     el.classList.toggle("active", match);
+  });
+
+  // 2) 没有 data-mode 的筛选行：按 state.filters 高亮。
+  //    这些行以前只在渲染那一刻决定 active，两个后果：
+  //      a) v.mode 为空时旧写法会退化成 `undefined === undefined` 恒等，
+  //         点一下来源就把来源明细/垃圾雷达/相册全部点亮（"所有标题都被选上"）；
+  //      b) state.filters 变了但侧栏没重画时，高亮会和实际筛选脱节。
+  //    统一在这里按 state 定高亮，就不会再有这两种情况。
+  document.querySelectorAll("#sidebar .srow").forEach((el) => {
+    el.classList.toggle("active", !!f.src && el.dataset.src === f.src);
+  });
+  document.querySelectorAll("#sidebar .jrow").forEach((el) => {
+    el.classList.toggle("active", String(f.jmin || 0) === el.dataset.jmin);
   });
 }
 
@@ -2642,12 +2658,18 @@ function bindGlobal() {
   $("#sidebar").addEventListener("click", (e) => {
     const el = e.target.closest(".sb-item");
     if (!el) return;
-    if (el.dataset.mode === "ai") return openAIModal();
-    if (el.dataset.mode === "setup") return openSetupModal(false);
-    if (el.dataset.mode === "folder")
+    const mode = el.dataset.mode;
+    // 没有 data-mode 的行（来源明细 .srow、垃圾雷达 .jrow、相册 .vrow、存相册 .vadd）
+    // 都有各自的点击处理器，这里必须放行出去。以前会把它们当成 mode=undefined
+    // 再导航一次：来源筛选的视图被覆盖（view.mode 变成 undefined），
+    // 并且 highlightSidebar 会把所有这些行一起点亮。
+    if (!mode) return;
+    if (mode === "ai") return openAIModal();
+    if (mode === "setup") return openSetupModal(false);
+    if (mode === "folder")
       navigate({ mode: "folder", path: el.dataset.path, label: el.dataset.path });
     else
-      navigate({ mode: el.dataset.mode, key: el.dataset.key || "", label: el.dataset.label || el.dataset.key || "" });
+      navigate({ mode, key: el.dataset.key || "", label: el.dataset.label || el.dataset.key || "" });
   });
   $("#btn-back").addEventListener("click", goBack);
   $("#btn-fwd").addEventListener("click", goFwd);
