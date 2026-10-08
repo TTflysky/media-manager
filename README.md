@@ -45,10 +45,29 @@ macOS Finder 风格的本地图片 / 视频资料管理器。自动扫描所有�
 | 移动整理 | Ctrl+C / X / V、拖拽到文件夹即移动（跨盘可用）、重命名（F2）、删除进回收站 |
 | 其他 | 搜索、排序（默认修改时间）、网格/列表视图、框选多选、在资源管理器中显示、**主页媒体构成图（柱状/饼状切换）** |
 
+## 更新记录
+
+### 2026-10-08 · 打包链路修复 —— **Releases 上的 v1.3.7 安装包已重建，请重新下载**
+
+原来发布的 v1.3.7 安装包有一串问题（而且还漏带了 50MB 的 ffmpeg），
+**现已全部修复并重建**。如果你手上的安装包只有 98 MB 左右，那个是坏的，请换掉。
+
+| # | 现象 | 原因 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 安装包只有 98 MB（正常 158 MB），**视频缩略图不可用** | 打包时 `electron/server-bin/bin/` 里没有 ffmpeg / ffprobe，而构建过程不报任何错 | `electron/scripts/check-server-bin.js`：打包前硬校验，缺文件直接中止 |
+| 2 | **应用内永远提示「发现新版本」**；来源分层（微信 / QQ）、垃圾雷达等新功能整个缺失 | `server-bin/MediaHubServer.exe` 是上一版（1.3.4）构建的 —— electron-builder 只是把它整包拷进安装包，**不会替你重新编译 `app.py`** | `npm run build:server` 用当前 `app.py` 重新打包，并把 `app.py` 的 SHA256 写进构建戳；打包前比对，不同源就中止 |
+| 3 | 安装时卡在**「资料管家 无法关闭」**重试框；静默安装退出码 0 却一个文件都不装 | 默认进程检测走 `cmd / tasklist / find`：`nsExec` 不展开环境变量，且**中文镜像名会让 `tasklist` 回显参数、`find` 误命中** → 永远判定「应用正在运行」 | `electron/build/installer.nsh` 改用 `nsProcess` 插件按镜像名查进程 |
+| 4 | 安装时报 **`Failed to uninstall old application files. ... : 2`** | 注册表里上个版本的 `UninstallString` 指向的卸载程序已不存在（旧版是解包安装，没生成过卸载器），安装器反复重试后放弃 | 安装器启动时先检查，失效记录直接清掉 |
+| 5 | 装完**桌面 / 开始菜单没有图标** | electron-builder 每次安装都写 `KeepShortcuts=true`，此后只会重命名已存在的旧链接、**绝不重建**；图标一旦被上一版卸载器或清理工具删掉，就再也不出现 | `createDesktopShortcut: "always"` + `installer.nsh` 的 `customInstall` 缺哪个补哪个 |
+| 6 | 点侧栏**来源明细**（如「微信」）后，来源明细 / 发现问题 / 我的相册**所有条目一起高亮** | 侧栏事件委托对没有 `data-mode` 的行执行了 `navigate({ mode: undefined })`，而 `highlightSidebar()` 里 `undefined === undefined` 恒等，把这些行全判成 active | 委托导航前先判断有没有 `data-mode`；`highlightSidebar()` 改为按 `state.filters` 权威计算 |
+
+> 对应提交：`36ce08f` / `d75801d` / `b3c0fb5` / `e6406f1` / `c498053`。
+> 新的构建流程见下面「打包 Windows 安装包（Electron）」。
+
 ## 下载使用（Windows）
 
 发布包在 [Gitee Releases](https://gitee.com/tang-changxu/media-manager/releases/latest)。
-Gitee 单个附件上限 100MB，所以安装程序被切成两个分卷：
+Gitee 单个附件上限 100MB，所以安装程序被切成若干分卷（**当前版本是 2 个，每个约 79 MB**）：
 
 | 附件 | 说明 |
 | --- | --- |
@@ -101,8 +120,9 @@ powershell -ExecutionPolicy Bypass -File MediaHub-Setup-merge.ps1 -NoRun
 首次启动要求选择主盘/次盘。关闭窗口即退出应用；重复双击会自动附加到已开窗口。
 网页模式仍保留：`set MEDIAHUB_WEB=1`。
 
-> 校验用：v1.3.4 合并后安装程序为 `158,430,028` 字节，
-> SHA256 = `336C6B43F35755378A443B90240A64971F56929C22546AB9BA729AC0C05D4A8C`。
+> **校验用**（2026-10-08 重建的 v1.3.7）：合并后安装程序为 `158,472,320` 字节，
+> SHA256 = `1C1A8709ECD4B02D00A63FE68FA239CE9E2F67BDF9966D4623F93819AFA96F93`。
+> （合并脚本在没有 `-Sha256` 参数时也会打印实际值，可自行对照。）
 
 > 视频缩略图依赖 ffmpeg：安装包已内置；源码运行请将 `ffmpeg.exe`/`ffprobe.exe` 放入 `bin/`
 > （下载地址：<https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.0/ffmpeg-win32-x64>）。
@@ -159,6 +179,17 @@ npm run dist           # 校验 server-bin（存在性 + 与 app.py 同步）→
 > `npm run dist` 的自检不看时间戳、只比 `app.py` 的 SHA256，因此 `git pull` 之后
 > 只要 `app.py` 变过就一定要求你重新 `build:server`，不会出现"看着是新的其实没重编"。
 
+发布时把安装包切成 Release 分卷：
+
+```powershell
+# 默认每卷上限 90MB（Gitee 附件上限 100MB，留余量）
+powershell -ExecutionPolicy Bypass -File MediaHub-Setup-split.ps1 `
+    -File .\electron\release\资料管家-Setup-1.3.7.exe
+```
+
+切完会把 `资料管家-Setup-<版本>.partN.rar` 放在安装包同目录，并打印每个分卷的
+大小与 SHA256、以及源文件的 SHA256（用于写 Release 说明里的校验值）。
+
 `electron/build/installer.nsh` 是自定义 NSIS 片段（由 `build.nsis.include` 引入）：
 
 - **运行中检测**改用 `nsProcess` 插件按镜像名枚举进程，不再走默认的
@@ -201,6 +232,7 @@ media-manager/
 ├── 安装资料管家.bat          # 一键安装：下载分卷 - 合并 - 校验 - 运行安装程序
 ├── MediaHub-Setup-merge.ps1 # 分卷合并脚本（PowerShell，零依赖，推荐）
 ├── MediaHub-Setup-merge.py  # 分卷合并脚本（Python 等价版）
+├── MediaHub-Setup-split.ps1 # 分卷切割脚本（发布用，把安装包切成 MHPART 分卷）
 ├── 资料管家.lnk              # 开发机上的源码运行快捷方式（换机器需自行指向本地路径）
 └── 启动资料管家.bat          # 源码运行入口
 ```
