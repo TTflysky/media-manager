@@ -903,7 +903,11 @@ function renderFolder(data) {
   grid.classList.remove("hidden");
   const dirCards = data.dirs.map((d) => `
     <div class="card dircard" data-path="${esc(d.path)}" draggable="false">
-      <div class="diricon">${I.folderBig}</div>
+      <div class="thumb dirthumb">
+        <img data-src="/api/folder-thumb?path=${encodeURIComponent(d.path)}" alt=""
+             onerror="this.parentElement.classList.add('nothumb')">
+        <div class="fallback">${I.folderBig}</div>
+      </div>
       <div class="label dir" title="${esc(d.name)}">${esc(d.name)}</div>
       <div class="sub">${d.count ? d.count + " 个媒体" : ""}</div>
     </div>`).join("");

@@ -1674,6 +1674,142 @@ def _live_item_by_path(path):
     return None
 
 
+# ---------------------------------------------------------------- 文件夹预览图
+# 像资源管理器那样：取目录里有代表性的几张图拼成一张方图（1 张铺满 / 2-4 张 2×2）。
+FOLDER_THUMB_DIR = os.path.join(CACHE_DIR, "folderthumbs")
+FOLDER_THUMB_PX = 256
+
+
+def _square(im, size):
+    """居中裁剪成正方形再缩放（不拉伸变形）。"""
+    w, h = im.size
+    if w <= 0 or h <= 0:
+        raise ValueError("bad image size")
+    s = min(w, h)
+    left = (w - s) // 2
+    top = (h - s) // 2
+    return im.crop((left, top, left + s, top + s)).resize((size, size), Image.LANCZOS)
+
+
+def _load_small(path, px):
+    """读一张图（视频取一帧）并转成 RGB。"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in VID_EXTS:
+        raw = ffmpeg_thumb(path)
+        if not raw:
+            return None
+        im = Image.open(io.BytesIO(raw))
+    else:
+        im = Image.open(path)
+    with im:
+        if ext not in VID_EXTS:
+            try:
+                im.draft("RGB", (px * 2, px * 2))     # JPEG 降档解码，省内存
+            except Exception:
+                pass
+        im = ImageOps.exif_transpose(im)
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        return im.copy()
+
+
+def folder_pick(d, limit=4):
+    """挑目录里有代表性的图：先直接子文件（图片优先），不够再下钻一层，最后才用视频帧。"""
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return []
+    imgs, vids = [], []
+    for n in names:
+        p = os.path.join(d, n)
+        if os.path.isdir(p):
+            continue
+        ext = os.path.splitext(n)[1].lower()
+        if ext in IMG_EXTS:
+            imgs.append(p)
+        elif ext in VID_EXTS:
+            vids.append(p)
+    out = imgs[:limit]
+    if len(out) < limit:                     # 该目录自己图不够 → 看一层子目录
+        for n in names:
+            sub = os.path.join(d, n)
+            if not os.path.isdir(sub):
+                continue
+            try:
+                for m in sorted(os.listdir(sub)):
+                    q = os.path.join(sub, m)
+                    if os.path.isfile(q) and os.path.splitext(m)[1].lower() in IMG_EXTS:
+                        out.append(q)
+                        if len(out) >= limit:
+                            break
+            except OSError:
+                continue
+            if len(out) >= limit:
+                break
+    if not out:
+        out = vids[:1]
+    return out[:limit]
+
+
+def build_folder_thumb(d):
+    picks = folder_pick(d)
+    if not picks:
+        return None
+    tiles = []
+    for p in picks:
+        try:
+            t = _load_small(p, FOLDER_THUMB_PX)
+            if t is not None:
+                tiles.append(t)
+        except Exception:
+            continue
+    if not tiles:
+        return None
+    try:
+        if len(tiles) == 1:
+            canvas = _square(tiles[0], FOLDER_THUMB_PX)
+        else:
+            canvas = Image.new("RGB", (FOLDER_THUMB_PX, FOLDER_THUMB_PX), (244, 244, 247))
+            half = FOLDER_THUMB_PX // 2
+            for i, t in enumerate(tiles[:4]):
+                canvas.paste(_square(t, half), ((i % 2) * half, (i // 2) * half))
+        buf = io.BytesIO()
+        canvas.save(buf, "JPEG", quality=82)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
+def folder_thumb_path(d):
+    try:
+        mt = int(os.path.getmtime(d))
+    except OSError:
+        mt = 0
+    key = hashlib.md5((os.path.normcase(d) + "|" + str(mt)).encode("utf-8", "surrogatepass")).hexdigest()
+    return os.path.join(FOLDER_THUMB_DIR, key + ".jpg")
+
+
+@app.route("/api/folder-thumb")
+def api_folder_thumb():
+    """文件夹预览：拿目录里几张图拼一张方图；取不到就 404（前端会回退成文件夹图标）。"""
+    d = (request.args.get("path") or "").strip()
+    if not d or not os.path.isdir(d):
+        abort(404)
+    out = folder_thumb_path(d)
+    if os.path.exists(out):
+        return send_file(out, mimetype="image/jpeg", conditional=True, max_age=600)
+    data = build_folder_thumb(d)
+    if not data:
+        abort(404)
+    try:
+        os.makedirs(FOLDER_THUMB_DIR, exist_ok=True)
+        with open(out, "wb") as f:
+            f.write(data)
+        return send_file(out, mimetype="image/jpeg", conditional=True, max_age=600)
+    except OSError:
+        return send_file(io.BytesIO(data), mimetype="image/jpeg")
+
+
 @app.route("/api/thumb")
 def api_thumb():
     item = state["items"].get(request.args.get("id", ""))
@@ -2189,7 +2325,7 @@ def api_reveal_path():
 
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
-APP_VERSION = "1.3.10"
+APP_VERSION = "1.3.11"
 RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
 # 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")

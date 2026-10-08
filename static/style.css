@@ -436,6 +436,9 @@ body.native #win {
 .diricon { width: 86px; height: 72px; margin: 10px 0 2px; }
 .diricon svg { width: 100%; height: 100%; filter: drop-shadow(0 3px 5px rgba(30,80,160,.25)); }
 .card .label.dir { font-weight: 500; }
+/* 文件夹预览图：拿目录里的图拼一张方图；取不到时自动回退成文件夹图标（.nothumb 逻辑） */
+.thumb.dirthumb { background: #eef1f6; }
+.thumb.dirthumb .fallback svg { width: 46px; height: 46px; opacity: .92; filter: drop-shadow(0 3px 5px rgba(30,80,160,.25)); }
 
 /* ---------------- 列表视图 ---------------- */
 #listview { padding-top: 4px; font-size: 13px; }
