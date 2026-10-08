@@ -62,7 +62,14 @@ if ($Parts -gt 0) {
     $count = [int][Math]::Ceiling($total / $per)
     if ($count -lt 1) { $count = 1 }
 }
-$base = [System.IO.Path]::GetFileNameWithoutExtension($src)
+# 分卷文件名默认用 ASCII（MediaHub-Setup-<版本>）。安装包本体叫「资料管家-Setup-<版本>.exe」，
+# 但分卷名会出现在 Gitee 返回的下载 URL 里，而应用内更新器用 urllib 直接请求该 URL ——
+# URL 里出现非 ASCII 字符会直接抛错。原始文件名依然写在 MHPART 头里，合并后会还原成中文名。
+$base = $Base
+if (-not $base) {
+    $v = [regex]::Match($srcName, '\d+(\.\d+)+').Value
+    if ($v) { $base = "MediaHub-Setup-$v" } else { $base = [System.IO.Path]::GetFileNameWithoutExtension($src) }
+}
 $outDir = Split-Path -Parent $src
 
 Write-Info "源文件：$src"
