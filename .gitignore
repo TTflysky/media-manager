@@ -26,3 +26,6 @@ electron/server-bin/
 bin/upx/
 bin/*.exe
 electron/release/
+
+# 打包调试日志（electron-builder）
+build-electron*.log
