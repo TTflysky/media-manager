@@ -3,6 +3,7 @@
 //       mac 红绿灯通过 IPC 控制窗口（关闭/最小化/最大化）。
 const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage } = require("electron");
 const { spawn } = require("child_process");
+const net = require("net");
 const http = require("http");
 const path = require("path");
 const fs = require("fs");
@@ -22,8 +23,55 @@ app.commandLine.appendSwitch("in-process-gpu");            // GPU 进程合并�
 app.commandLine.appendSwitch("disable-gpu-compositing");   // 减少 GPU 合成缓存
 app.commandLine.appendSwitch("disable-dev-shm-usage");     // 不占共享内存段
 
-const PORT = 8765;
-const URL_ = "http://127.0.0.1:" + PORT;
+// ---- 端口自动分配：用户不需要指定任何端口 ----
+// 后端端口优先 8765（保持习惯）；若已被别的程序占用，自动换一个空闲端口。
+// 结果写到 %APPDATA%\MediaHub\ports.json，外部工具（含 AI 排障）直接读它，不必猜。
+const PORTS_FILE = path.join(app.getPath("appData"), "MediaHub", "ports.json");
+let PORT = 8765;
+let URL_ = "http://127.0.0.1:" + PORT;
+
+function portFree(p) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once("error", () => resolve(false));
+    srv.once("listening", () => srv.close(() => resolve(true)));
+    srv.listen(p, "127.0.0.1");
+  });
+}
+
+function pickFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
+
+async function choosePort() {
+  if (await probeAt("http://127.0.0.1:8765/api/status")) return 8765;  // 8765 上就是我们的后端
+  if (await portFree(8765)) return 8765;                             // 空着 → 照旧用 8765
+  const p = await pickFreePort();                                    // 被别人占了 → 自己挑一个
+  console.log("[mediahub] 8765 被占用，后端改用端口 " + p);
+  return p;
+}
+
+function writePortsFile() {
+  try {
+    const dbg = app.commandLine.getSwitchValue("remote-debugging-port") || "";
+    require("fs").mkdirSync(path.dirname(PORTS_FILE), { recursive: true });
+    require("fs").writeFileSync(PORTS_FILE, JSON.stringify({
+      backend: PORT,
+      debug: dbg,
+      ui: URL_,
+      pid: process.pid,
+      version: app.getVersion(),
+      at: new Date().toISOString(),
+    }, null, 2), "utf8");
+  } catch (e) {}
+}
 let win = null;
 let tray = null;
 let serverProc = null;
@@ -47,6 +95,7 @@ function startServer() {
     env: Object.assign({}, process.env, {
       MEDIAHUB_SERVER_ONLY: "1",
       MEDIAHUB_NO_BROWSER: "1",
+      MEDIAHUB_PORT: String(PORT),        // 告诉后端用哪个端口（8765 被占时会变）
     }),
   });
   serverProc.on("exit", (code) => {
@@ -60,10 +109,10 @@ function startServer() {
   });
 }
 
-// 检查 8765 上的服务是否为"我们的后端"（而不是来历不明的占用）
-function probe() {
+// 检查某个地址上的服务是否为"我们的后端"（而不是来历不明的占用）
+function probeAt(url) {
   return new Promise((resolve) => {
-    const req = http.get(URL_ + "/api/status", (r) => {
+    const req = http.get(url + "/api/status", (r) => {
       let d = "";
       r.on("data", (c) => (d += c));
       r.on("end", () => resolve(r.statusCode === 200 && d.includes("scanning")));
@@ -73,22 +122,33 @@ function probe() {
   });
 }
 
+function probe() {
+  return probeAt(URL_);
+}
+
 async function ensureServer() {
-  if (await probe()) return;            // 已有健康实例（例如用户单独开着后端）
+  if (!(await probe())) {               // 当前地址上没有我们的后端 → 挑端口
+    PORT = await choosePort();
+    URL_ = "http://127.0.0.1:" + PORT;
+  }
+  if (await probe()) { writePortsFile(); return; }   // 已有健康实例（例如用户单独开着后端）
   startServer();
   for (let i = 0; i < 75; i++) {
-    if (await probe()) return;
+    if (await probe()) { writePortsFile(); return; }
     await new Promise((r) => setTimeout(r, 400));
   }
-  // 服务起不来：杀掉可能在的半死实例，再试最后一轮
+  // 服务起不来：杀掉可能在的半死实例，换个端口再试最后一轮
   try {
     spawn("taskkill", ["/F", "/IM", "MediaHubServer.exe"], { windowsHide: true, stdio: "ignore" });
   } catch (e) {}
+  PORT = await choosePort();
+  URL_ = "http://127.0.0.1:" + PORT;
   startServer();
   for (let i = 0; i < 50; i++) {
-    if (await probe()) return;
+    if (await probe()) { writePortsFile(); return; }
     await new Promise((r) => setTimeout(r, 400));
   }
+  writePortsFile();                     // 起不来也写一次，方便排障时看到端口
 }
 
 function createTray() {
