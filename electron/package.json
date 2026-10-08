@@ -48,6 +48,7 @@
   },
   "scripts": {
     "check:server-bin": "node scripts/check-server-bin.js",
+    "build:server": "node scripts/build-server.js",
     "dist": "node scripts/check-server-bin.js && electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {

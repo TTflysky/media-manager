@@ -131,21 +131,33 @@ python -m PyInstaller --noconfirm --clean --name MediaHub --onedir --windowed ^
 
 ```
 electron/server-bin/
-├── MediaHubServer.exe      # 后端（PyInstaller 产物，见上面的打包命令）
+├── MediaHubServer.exe      # 后端（由 npm run build:server 从 app.py 生成）
 └── bin/
     ├── ffmpeg.exe          # 视频缩略图依赖
     └── ffprobe.exe
 ```
 
-> `server-bin/` 是 `.gitignore` 的（二进制不入库），完全靠本机手动摆放。
-> **v1.3.7 曾漏掉 `bin/`：安装包从 158 MB 掉到 98 MB、视频缩略图直接不可用，
-> 而构建过程不报任何错**。所以现在打包前会硬校验，缺文件直接中止。
+> `server-bin/` 是 `.gitignore` 的（二进制不入库），完全靠本机摆放，而
+> electron-builder 只是**整包拷进安装包、不会替你重新编译 app.py**。
+> 这里踩过两次静默坑：
+> 1. **漏掉 `bin/`** —— 安装包从 158 MB 掉到 98 MB、视频缩略图直接不可用；
+> 2. **后端比 `app.py` 旧一版** —— 客户端装上去后 `APP_VERSION` 还是上一版，
+>    应用内永远提示「发现新版本」，新版才有的功能（如 1.3.6 的来源分层、垃圾雷达）
+>    整个缺失。**这两类问题构建过程都不报任何错。**
+>
+> 所以现在拆成两步，且第 2 步会硬校验：
 
 ```bash
 cd electron
 npm install
-npm run dist        # 先自检 server-bin → 再 electron-builder → release/资料管家-Setup-<版本>.exe
+npm run build:server   # 用当前 app.py 重新 PyInstaller 打包后端 → server-bin/，
+                       # 并把 app.py 的 SHA256 写进 server-bin/.build-stamp.json
+npm run dist           # 校验 server-bin（存在性 + 与 app.py 同步）→ electron-builder
+                       # → release/资料管家-Setup-<版本>.exe
 ```
+
+> `npm run dist` 的自检不看时间戳、只比 `app.py` 的 SHA256，因此 `git pull` 之后
+> 只要 `app.py` 变过就一定要求你重新 `build:server`，不会出现"看着是新的其实没重编"。
 
 `electron/build/installer.nsh` 是自定义 NSIS 片段（由 `build.nsis.include` 引入）：
 
