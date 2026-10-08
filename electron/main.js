@@ -205,10 +205,16 @@ function createTray() {
 function showWin() {
   if (!win || win.isDestroyed()) { createWindow(); return; }
   if (win.isMinimized()) win.restore();
-  // 从托盘恢复时若页面已释放（about:blank），重新加载 UI
-  win.webContents.getURL().then((u) => {
+  // 关窗时会导航到 about:blank 释放页面资源再隐藏 → 恢复时必须重新加载界面。
+  // ⚠ webContents.getURL() 是**同步返回字符串**、没有 .then()。早先按 Promise 写，
+  //   这里会直接抛异常，下面的 win.show() 永远执行不到 —— 表现就是"关窗后点托盘/图标
+  //   都拉不起来，只能整个退出重开"。别再改回 Promise 写法。
+  try {
+    const u = win.webContents.getURL();
     if (!u || u === "about:blank") win.loadURL(URL_);
-  }).catch(() => { win.loadURL(URL_); });
+  } catch (err) {
+    try { win.loadURL(URL_); } catch (err2) {}
+  }
   win.show();
   win.focus();
 }
@@ -382,11 +388,9 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-    }
+    // 走 showWin()：它同时处理"最小化恢复 / about:blank 重新加载 / 显示并聚焦"。
+    // 以前这里只 show+focus，窗口内容还是关窗时留下的 about:blank → 出现空白窗口。
+    showWin();
   });
 
   app.whenReady().then(async () => {
