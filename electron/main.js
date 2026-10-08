@@ -221,6 +221,25 @@ ipcMain.on("win-control", (e, cmd) => {
   else if (cmd === "max") win.isMaximized() ? win.unmaximize() : win.maximize();
 });
 
+// 把界面里的文件拖到系统里（资源管理器 / 其它程序 / 浏览器的上传区）。
+// 网页的 HTML5 拖拽只能在页面内部生效、出不了应用窗口；必须由主进程发起一次真正的
+// 系统拖拽（webContents.startDrag）。落到系统里就是标准的文件拖放，任何程序都能接。
+ipcMain.on("drag-file", (e, paths) => {
+  const files = (Array.isArray(paths) ? paths : [paths]).filter(
+    (p) => typeof p === "string" && p
+  );
+  if (!files.length) return;
+  let icon;
+  try {
+    icon = nativeImage.createFromPath(path.join(__dirname, "tray.png"));
+    if (icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, "icon.ico"));
+  } catch (err) {}
+  try {
+    // files 会覆盖 file；file 一起给是为了兼容只认它的旧版本
+    e.sender.startDrag({ file: files[0], files, icon });
+  } catch (err) {}
+});
+
 // ---------------- 手动拖拽（无边框 + 最大化都能拖） ----------------
 let dragState = null;
 

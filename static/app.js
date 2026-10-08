@@ -958,8 +958,18 @@ function bindCardEvents(el, flat, idx) {
   el.addEventListener("dragstart", (e) => {
     const id = el.dataset.id;
     if (!state.sel.has(id)) { clearSel(); state.sel.add(id); applySelClasses(); }
-    e.dataTransfer.setData("text/mh-ids", JSON.stringify([...state.sel]));
+    const ids = [...state.sel];
+    e.dataTransfer.setData("text/mh-ids", JSON.stringify(ids));
     e.dataTransfer.effectAllowed = "move";
+
+    // 桌面端：改用"系统级拖拽"，这样能把文件拖到资源管理器 / 其它程序 / 浏览器的上传区。
+    // 网页的 HTML5 拖拽只能在页面内部生效，出不了应用窗口。拖回本窗口的文件夹仍然按
+    // "移动"处理 —— 系统拖拽会带上真实文件路径，bindDropTarget 认这个（见 droppedPaths）。
+    const paths = ids.map((x) => state.idMap[x]).filter(Boolean);
+    if (paths.length && window.desktop && window.desktop.startDragFile) {
+      e.preventDefault();
+      window.desktop.startDragFile(paths);
+    }
   });
   el.addEventListener("dragend", () => document.querySelectorAll(".dropover").forEach((d) => d.classList.remove("dropover")));
 }
@@ -1093,9 +1103,27 @@ function applySelClasses() {
 })();
 
 /* ---------------- 拖拽移动 ---------------- */
+// 从 dataTransfer 里取出真实文件路径：自己发起的系统级拖拽、以及从资源管理器 / 其它程序
+// 拖进来都会带 Files；浏览器模式下拿不到路径（返回空），调用方会回退到页面内的 mh-ids。
+function droppedPaths(e) {
+  const out = [];
+  const dt = e && e.dataTransfer;
+  if (!dt || !dt.files || !dt.files.length) return out;
+  for (const f of dt.files) {
+    let p = f && f.path;
+    if (!p && window.desktop && window.desktop.pathForFile) {
+      try { p = window.desktop.pathForFile(f); } catch (err) {}
+    }
+    if (p) out.push(p);
+  }
+  return out;
+}
+
 function bindDropTarget(el, getPath) {
   el.addEventListener("dragover", (e) => {
-    if (!e.dataTransfer.types.includes("text/mh-ids")) return;
+    const types = (e.dataTransfer && e.dataTransfer.types) ? [...e.dataTransfer.types] : [];
+    // text/mh-ids = 页面内拖拽；Files = 系统级拖拽（自己 startDrag 出去的，或从资源管理器拖进来）
+    if (!types.includes("text/mh-ids") && !types.includes("Files")) return;
     e.preventDefault(); e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
     el.classList.add("dropover");
@@ -1110,10 +1138,16 @@ function bindDropTarget(el, getPath) {
 }
 
 async function handleMoveDrop(e, target) {
-  let ids = [];
-  try { ids = JSON.parse(e.dataTransfer.getData("text/mh-ids") || "[]"); } catch (err) {}
-  if (!ids.length) return;
-  const data = { action: "move", ids, target };
+  // 优先用 dataTransfer 里的真实文件路径（系统级拖拽都带 Files）；浏览器里读不到路径时
+  // 再回退到页面内的 mh-ids。
+  const paths = droppedPaths(e);
+  if (!paths.length) {
+    let ids = [];
+    try { ids = JSON.parse(e.dataTransfer.getData("text/mh-ids") || "[]"); } catch (err) {}
+    paths.push(...ids.map((id) => state.idMap[id]).filter(Boolean));
+  }
+  if (!paths.length) return;
+  const data = { action: "move", paths, target };
   const r = await jpost("/api/transfer", data);
   toast(`已移动 ${r.done} 个项目` + (r.errors.length ? `，${r.errors.length} 个失败` : ""));
   state.sel.clear();
