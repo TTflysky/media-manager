@@ -23,6 +23,15 @@ app.commandLine.appendSwitch("in-process-gpu");            // GPU 进程合并�
 app.commandLine.appendSwitch("disable-gpu-compositing");   // 减少 GPU 合成缓存
 app.commandLine.appendSwitch("disable-dev-shm-usage");     // 不占共享内存段
 
+// ---- 调试端口：内置自动分配，不用任何人指定 ----
+// --remote-debugging-port=0 让 Chromium **自己挑一个空闲端口**（写进 userData/DevToolsActivePort），
+// 所以永远不会和别人抢 9222/9223；实际端口由下面 readDebugPort() 读出并写进 ports.json。
+// 想关掉：设环境变量 MEDIAHUB_NO_DEBUG=1。
+if (process.env.MEDIAHUB_NO_DEBUG !== "1" &&
+    !app.commandLine.getSwitchValue("remote-debugging-port")) {
+  app.commandLine.appendSwitch("remote-debugging-port", "0");
+}
+
 // ---- 端口自动分配：用户不需要指定任何端口 ----
 // 后端端口优先 8765（保持习惯）；若已被别的程序占用，自动换一个空闲端口。
 // 结果写到 %APPDATA%\MediaHub\ports.json，外部工具（含 AI 排障）直接读它，不必猜。
@@ -58,9 +67,20 @@ async function choosePort() {
   return p;
 }
 
-function writePortsFile() {
+// Chromium 把"实际用的调试端口"写在 userData/DevToolsActivePort（第一行就是端口号）
+function readDebugPort() {
   try {
-    const dbg = app.commandLine.getSwitchValue("remote-debugging-port") || "";
+    const f = path.join(app.getPath("userData"), "DevToolsActivePort");
+    const first = String(require("fs").readFileSync(f, "utf8")).split(/\r?\n/)[0].trim();
+    if (/^\d+$/.test(first) && first !== "0") return first;
+  } catch (e) {}
+  const sw = app.commandLine.getSwitchValue("remote-debugging-port") || "";
+  return sw === "0" ? "" : sw;
+}
+
+function writePortsFile() {
+  const dbg = readDebugPort();
+  try {
     require("fs").mkdirSync(path.dirname(PORTS_FILE), { recursive: true });
     require("fs").writeFileSync(PORTS_FILE, JSON.stringify({
       backend: PORT,
@@ -71,6 +91,12 @@ function writePortsFile() {
       at: new Date().toISOString(),
     }, null, 2), "utf8");
   } catch (e) {}
+  // DevToolsActivePort 有时晚一两秒才落盘 → 短轮询补齐（最多 ~15 秒）
+  writePortsFile._n = (writePortsFile._n || 0) + 1;
+  if (!dbg && writePortsFile._n < 12) {
+    clearTimeout(writePortsFile._t);
+    writePortsFile._t = setTimeout(writePortsFile, 1200);
+  }
 }
 let win = null;
 let tray = null;
