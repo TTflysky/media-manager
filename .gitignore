@@ -12,6 +12,11 @@ dist/
 *.spec
 *.zip
 
+# 上面的 build/ 会连 electron/build/ 一起忽略，但那里放的是 electron-builder 的
+# 自定义 NSIS 片段（build.nsis.include 指向它），必须入库 —— 单独放行。
+!electron/build/
+!electron/build/installer.nsh
+
 # 大体积二进制（ffmpeg/ffprobe，见 README 获取方式）
 bin/*.exe
 

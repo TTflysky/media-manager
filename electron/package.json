@@ -42,8 +42,13 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "资料管家",
-      "artifactName": "资料管家-Setup-${version}.exe"
+      "artifactName": "资料管家-Setup-${version}.exe",
+      "include": "installer.nsh"
     }
+  },
+  "scripts": {
+    "check:server-bin": "node scripts/check-server-bin.js",
+    "dist": "node scripts/check-server-bin.js && electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
     "electron": "^31.7.7",

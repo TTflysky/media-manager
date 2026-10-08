@@ -125,6 +125,40 @@ python -m PyInstaller --noconfirm --clean --name MediaHub --onedir --windowed ^
 # 产物在 dist/MediaHub/，把 ffmpeg/ffprobe 放进 dist/MediaHub/bin/ 即为完整安装包
 ```
 
+### 打包 Windows 安装包（Electron）
+
+发布版安装程序由 `electron/` 打包，**必须先把运行时放进 `electron/server-bin/`**：
+
+```
+electron/server-bin/
+├── MediaHubServer.exe      # 后端（PyInstaller 产物，见上面的打包命令）
+└── bin/
+    ├── ffmpeg.exe          # 视频缩略图依赖
+    └── ffprobe.exe
+```
+
+> `server-bin/` 是 `.gitignore` 的（二进制不入库），完全靠本机手动摆放。
+> **v1.3.7 曾漏掉 `bin/`：安装包从 158 MB 掉到 98 MB、视频缩略图直接不可用，
+> 而构建过程不报任何错**。所以现在打包前会硬校验，缺文件直接中止。
+
+```bash
+cd electron
+npm install
+npm run dist        # 先自检 server-bin → 再 electron-builder → release/资料管家-Setup-<版本>.exe
+```
+
+`electron/build/installer.nsh` 是自定义 NSIS 片段（由 `build.nsis.include` 引入）：
+
+- **运行中检测**改用 `nsProcess` 插件按镜像名枚举进程，不再走默认的
+  `cmd / tasklist / find` —— 后者在中文镜像名下会误判成"应用正在运行"，
+  导致安装永久卡在「无法关闭」重试框、静默安装直接退出且什么都不装；
+- 启动时清理「卸载程序已不存在」的旧版本注册表残留，避免
+  `Failed to uninstall old application files. ...: 2`（2 = 找不到文件）而装不上。
+
+> ⚠ `installer.nsh` 含中文注释，**必须保持 UTF-8 with BOM**：makensis 靠 BOM
+> 判定源码编码，去掉 BOM 会按 ANSI 码页解码并可能连带解析失败
+> （同 `MediaHub-Setup-merge.ps1` 的约束）。
+
 ## 接入 AI 模型
 
 侧栏 **工具 → AI 模型**，三步完成：
