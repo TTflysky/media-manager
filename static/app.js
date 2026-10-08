@@ -965,9 +965,15 @@ function bindCardEvents(el, flat, idx) {
     // 桌面端：改用"系统级拖拽"，这样能把文件拖到资源管理器 / 其它程序 / 浏览器的上传区。
     // 网页的 HTML5 拖拽只能在页面内部生效，出不了应用窗口。拖回本窗口的文件夹仍然按
     // "移动"处理 —— 系统拖拽会带上真实文件路径，bindDropTarget 认这个（见 droppedPaths）。
-    const paths = ids.map((x) => state.idMap[x]).filter(Boolean);
+    // ⚠ state.idMap 是 id -> 条目对象（不是路径），要取 .path。仓库既有写法见 doClip：
+    //   items.map((i) => i.path)
+    const paths = ids.map((x) => (state.idMap[x] || {}).path).filter(Boolean);
     if (paths.length && window.desktop && window.desktop.startDragFile) {
-      e.preventDefault();
+      // ⚠ 这里**不要** e.preventDefault()。曾经预防过默认行为，结果一旦 startDrag 没起拖，
+      // 网页拖拽也被一起取消，变成"完全拖不动"（实测反馈）。现在两条路并存：
+      //   startDrag 成功 -> 系统拖拽接管（可拖到资源管理器 / 其它程序 / 浏览器上传区）
+      //   startDrag 没成功 -> 原来的网页拖拽照旧，内部移动不受影响
+      // 内部"拖到文件夹 = 移动"两条路都认：网页拖拽读 text/mh-ids，系统拖拽读 Files（见 handleMoveDrop）
       window.desktop.startDragFile(paths);
     }
   });
@@ -1144,7 +1150,8 @@ async function handleMoveDrop(e, target) {
   if (!paths.length) {
     let ids = [];
     try { ids = JSON.parse(e.dataTransfer.getData("text/mh-ids") || "[]"); } catch (err) {}
-    paths.push(...ids.map((id) => state.idMap[id]).filter(Boolean));
+    // idMap 是 id -> 条目对象，取 .path（别直接把对象当路径传，后端会全部判为"文件不存在"）
+    paths.push(...ids.map((id) => (state.idMap[id] || {}).path).filter(Boolean));
   }
   if (!paths.length) return;
   const data = { action: "move", paths, target };

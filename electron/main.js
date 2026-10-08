@@ -228,16 +228,32 @@ ipcMain.on("drag-file", (e, paths) => {
   const files = (Array.isArray(paths) ? paths : [paths]).filter(
     (p) => typeof p === "string" && p
   );
-  if (!files.length) return;
-  let icon;
+  // 诊断日志：拖拽出问题时能直接在 %TEMP%\mediahub-drag.log 看到发生了什么
+  const diag = (msg) => {
+    try {
+      require("fs").appendFileSync(
+        path.join(require("os").tmpdir(), "mediahub-drag.log"),
+        new Date().toISOString() + " " + msg + "\n"
+      );
+    } catch (err) {}
+  };
+  if (!files.length) return diag("空路径，忽略");
+  let icon = null;
   try {
     icon = nativeImage.createFromPath(path.join(__dirname, "tray.png"));
     if (icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, "icon.ico"));
-  } catch (err) {}
+    if (icon.isEmpty()) icon = null;
+  } catch (err) {
+    icon = null;
+  }
+  if (!icon) diag("警告：图标读不出来，startDrag 可能静默失败");
   try {
     // files 会覆盖 file；file 一起给是为了兼容只认它的旧版本
-    e.sender.startDrag({ file: files[0], files, icon });
-  } catch (err) {}
+    e.sender.startDrag({ file: files[0], files, icon: icon || nativeImage.createEmpty() });
+    diag("startDrag 已调用: files=" + files.length + " first=" + files[0]);
+  } catch (err) {
+    diag("startDrag 抛异常: " + (err && err.message));
+  }
 });
 
 // ---------------- 手动拖拽（无边框 + 最大化都能拖） ----------------
