@@ -34,3 +34,6 @@ electron/release/
 
 # 打包调试日志（electron-builder）
 build-electron*.log
+
+# Pages 部署缓存（wrangler）
+.wrangler/
