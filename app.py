@@ -2325,7 +2325,7 @@ def api_reveal_path():
 
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
-APP_VERSION = "1.3.15"
+APP_VERSION = "1.3.16"
 RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
 # 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")
@@ -2688,8 +2688,13 @@ def api_import_commit():
     data = request.get_json(force=True)
     batch = data.get("batch", "")
     rec = _imports.pop(batch, None)
-    if not rec:
+    # 本地文件走「直接移动」：同盘是瞬时重命名，跨盘也只复制一次（比"上传暂存再入库"少一份拷贝）
+    local_paths = [p for p in (data.get("local_paths") or [])
+                   if isinstance(p, str) and p and os.path.isfile(p)]
+    if not rec and not local_paths:
         return jsonify(ok=False, error="批次不存在或已导入"), 404
+    if not rec:
+        rec = {"files": [], "bytes": 0}
     files = [f for f in rec["files"] if os.path.isfile(f)]
     ok_staged = set()        # 只有"确实入库成功"的暂存文件，其对应的原文件才允许删
     category = safe_name(data.get("category") or "", "未分类")
@@ -2709,15 +2714,23 @@ def api_import_commit():
     os.makedirs(folder, exist_ok=True)
 
     entries, total = [], 0
-    for f in files:
+    # 统一成"待搬运清单"：(要搬的文件, 它的原始路径/None, 是否本来就是本地直搬)
+    moves = [(f, (rec.get("origin") or {}).get(f) or f, False) for f in files]
+    moves += [(p, p, True) for p in local_paths]
+    moved_direct, failed_direct = 0, []
+    for f, orig, is_local in moves:
         name = os.path.basename(f)
         dst = unique_path(os.path.join(folder, name))
         try:
             shutil.move(f, dst)
         except OSError as ex:
             entries.append({"名称": name, "错误": str(ex)})
+            if is_local:
+                failed_direct.append(name)
             continue
         ok_staged.add(f)     # 到这里才算落地，原文件才允许删
+        if is_local:
+            moved_direct += 1     # 本地直搬：原文件就是它自己，已经"搬"过去了
         st = os.stat(dst)
         item = make_item(folder, os.path.basename(dst), st)
         if item:
@@ -2797,7 +2810,8 @@ def api_import_commit():
 
     return jsonify(ok=True, folder=folder, count=len(entries),
                    total=total, manifest=manifest,
-                   moved_sources=moved_src, kept_sources=kept_src, move_report=report)
+                   moved_sources=moved_src, kept_sources=kept_src, move_report=report,
+                   moved_direct=moved_direct, failed_direct=failed_direct)
 
 
 @app.route("/api/import/cancel", methods=["POST"])

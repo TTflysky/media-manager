@@ -1468,7 +1468,7 @@ const MAINSTREAM_EXTS = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp",
   "mp4", "mov", "avi", "mkv", "wmv", "flv", "webm", "m4v"]);
 const IMG_EXT_SET = new Set("jpg jpeg png gif bmp webp heic heif tif tiff jfif ico avif dng".split(" "));
 const VID_EXT_SET = new Set("mp4 mkv avi mov wmv flv webm m4v mpg mpeg 3gp ts m2ts mts rmvb rm vob f4v".split(" "));
-const imp = { batch: null, files: [], uploading: false, importing: false };
+const imp = { batch: null, files: [], localPaths: [], needUpload: [], uploading: false, importing: false };
 
 function isMediaFile(f) {
   const ext = (f.name.split(".").pop() || "").toLowerCase();
@@ -1484,7 +1484,16 @@ function stageFiles(list) {
   if (files.length < all.length) toast(`已跳过 ${all.length - files.length} 个非媒体文件`);
   imp.batch = "b" + Date.now();
   imp.files = files;
-  imp.uploading = true;
+  // 有本地路径的（Electron 里真拖进来的文件）**不上传暂存**：提交时由后端直接搬。
+  // 同盘是瞬时重命名；跨盘也只复制一次 —— 比"上传暂存再入库"少一份拷贝。
+  imp.localPaths = [];
+  imp.needUpload = [];
+  for (const f of files) {
+    const p = srcPathOf(f);
+    if (p) imp.localPaths.push(p);
+    else imp.needUpload.push(f);        // 浏览器模式 / 没有路径 → 仍然流式上传
+  }
+  imp.uploading = imp.needUpload.length > 0;
   $("#im-summary").classList.add("hidden");
   $("#im-form").classList.add("hidden");
   $("#im-progress").classList.remove("hidden");
@@ -1492,7 +1501,8 @@ function stageFiles(list) {
   $("#im-ok").classList.add("hidden");
   $("#im-cancel").classList.remove("hidden");
   $("#import-modal").classList.remove("hidden");
-  setImpBar(2, `准备接收 ${files.length} 个文件…`);
+  if (!imp.needUpload.length) return stagingDone();     // 全是本地文件 → 直接出确认表单
+  setImpBar(2, `准备接收 ${imp.needUpload.length} 个文件…`);
   uploadNext(0);
 }
 
@@ -1502,11 +1512,13 @@ function setImpBar(pct, text) {
 }
 
 function uploadNext(i) {
-  if (i >= imp.files.length) return stagingDone();
-  const f = imp.files[i];
-  setImpBar((i / imp.files.length) * 100, `正在接收 ${i + 1} / ${imp.files.length}：${f.name}`);
+  const list = imp.needUpload || [];
+  if (i >= list.length) return stagingDone();
+  const f = list[i];
+  setImpBar((i / list.length) * 100, `正在接收 ${i + 1} / ${list.length}：${f.name}`);
   const xhr = new XMLHttpRequest();
-  xhr.open("POST", `/api/import/upload?batch=${encodeURIComponent(imp.batch)}&name=${encodeURIComponent(f.name)}`);
+  xhr.open("POST", `/api/import/upload?batch=${encodeURIComponent(imp.batch)}` +
+    `&name=${encodeURIComponent(f.name)}&src=${encodeURIComponent(srcPathOf(f))}`);
   xhr.onload = () => {
     if (xhr.status !== 200) { toast(`接收失败：${f.name}`); return cancelImport(); }
     uploadNext(i + 1);
@@ -1618,11 +1630,13 @@ async function doImport() {
       target: $("#im-target") ? $("#im-target").value : "",
       move_sources: $("#im-move") ? $("#im-move").checked : false,
       sources: imp.files.map(srcPathOf).filter(Boolean),
+      local_paths: imp.localPaths || [],        // 本地文件由后端直接搬（不做中转暂存）
     });
     setImpBar(100, "完成");
     const folder = r.folder;
     closeImport();
     toast(`已把 ${r.count} 个文件整理到 ${folder}` +
+      (r.moved_direct ? `（${r.moved_direct} 个直接移动，未做中转暂存）` : "") +
       (r.moved_sources ? `，并删除了 ${r.moved_sources} 个原文件（剪切）` : ""));
     await refreshOverview();
     buildSidebar();
