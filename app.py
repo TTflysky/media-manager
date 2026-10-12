@@ -2325,7 +2325,7 @@ def api_reveal_path():
 
 # ---------------------------------------------------------------- 热更新（Gitee Release 检查 + 下载合并 + 升级）
 
-APP_VERSION = "1.3.14"
+APP_VERSION = "1.3.15"
 RELEASE_BASE = "https://gitee.com/api/v5/repos/tang-changxu/media-manager"
 # 可选令牌：私有仓库/限流时使用（环境变量 GITEE_TOKEN 或此处留空走匿名）
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "")
@@ -2584,6 +2584,9 @@ def api_import_upload():
     """浏览器把拖进来的文件流式传到暂存区（不占内存）。"""
     batch = safe_name(request.args.get("batch", "batch"), "batch")
     name = safe_name(request.args.get("name", ""), "file")
+    # 原文件路径（前端用 Electron 的 pathForFile 拿到）——"剪切"要靠它，别用文件名去猜：
+    # 暂存名经过 safe_name/unique_path（重名会加后缀），跟原名不一定一样。
+    src_path = str(request.args.get("src", "") or "").strip()
     bdir = os.path.join(STAGING_DIR, batch)
     os.makedirs(bdir, exist_ok=True)
     dst = unique_path(os.path.join(bdir, name))
@@ -2601,6 +2604,8 @@ def api_import_upload():
     rec = _imports.setdefault(batch, {"files": [], "bytes": 0})
     rec["files"].append(dst)
     rec["bytes"] += size
+    if src_path and os.path.isfile(src_path):
+        rec.setdefault("origin", {})[dst] = src_path
     return jsonify(ok=True, staged=len(rec["files"]), bytes=rec["bytes"])
 
 
@@ -2650,6 +2655,33 @@ def api_import_url():
     return jsonify(ok=True, staged=len(rec["files"]), name=os.path.basename(dst))
 
 
+@app.route("/api/import/targets")
+def api_import_targets():
+    """导入时可选的「已有文件夹」：资料库根 + 其下两级子目录（DFS 顺序，便于按层级缩进展示）。"""
+    root = library_root()
+    out = []
+    if os.path.isdir(root):
+        out.append({"path": root, "name": os.path.basename(root), "depth": 0})
+
+        def walk(d, depth):
+            if depth > 2 or len(out) > 400:
+                return
+            try:
+                subs = sorted([n for n in os.listdir(d)
+                               if not n.startswith(".") and os.path.isdir(os.path.join(d, n))])
+            except OSError:
+                return
+            for n in subs:
+                if len(out) > 400:
+                    return
+                p = os.path.join(d, n)
+                out.append({"path": p, "name": n, "depth": depth})
+                walk(p, depth + 1)
+
+        walk(root, 1)
+    return jsonify(ok=True, library=root, targets=out)
+
+
 @app.route("/api/import/commit", methods=["POST"])
 def api_import_commit():
     """把暂存区文件归类入库：自动选盘、建目录、写资料清单、打标签。"""
@@ -2659,13 +2691,21 @@ def api_import_commit():
     if not rec:
         return jsonify(ok=False, error="批次不存在或已导入"), 404
     files = [f for f in rec["files"] if os.path.isfile(f)]
+    ok_staged = set()        # 只有"确实入库成功"的暂存文件，其对应的原文件才允许删
     category = safe_name(data.get("category") or "", "未分类")
     note = str(data.get("note") or "").strip()
     by_date = bool(data.get("by_date"))
-    folder = library_root(data.get("drive"), need_bytes=rec["bytes"])
-    # 命名规则：资料库/2026-10-7 航拍 —— 永远单层（日期+分类，同日同类自动合并）
-    day_tag = "%d-%d-%d" % (time.localtime().tm_year, time.localtime().tm_mon, time.localtime().tm_mday)
-    folder = os.path.join(folder, (day_tag + " " if by_date else "") + category)
+    target = str(data.get("target") or "").strip()
+    if target and os.path.isdir(target):
+        # 在下拉里选了「已有文件夹」→ 直接放进去，不再自动新建分类目录
+        folder = os.path.abspath(target)
+        if not str(data.get("category") or "").strip():
+            category = safe_name(os.path.basename(folder), "未分类")
+    else:
+        folder = library_root(data.get("drive"), need_bytes=rec["bytes"])
+        # 命名规则：资料库/2026-10-7 航拍 —— 永远单层（日期+分类，同日同类自动合并）
+        day_tag = "%d-%d-%d" % (time.localtime().tm_year, time.localtime().tm_mon, time.localtime().tm_mday)
+        folder = os.path.join(folder, (day_tag + " " if by_date else "") + category)
     os.makedirs(folder, exist_ok=True)
 
     entries, total = [], 0
@@ -2677,6 +2717,7 @@ def api_import_commit():
         except OSError as ex:
             entries.append({"名称": name, "错误": str(ex)})
             continue
+        ok_staged.add(f)     # 到这里才算落地，原文件才允许删
         st = os.stat(dst)
         item = make_item(folder, os.path.basename(dst), st)
         if item:
@@ -2720,8 +2761,43 @@ def api_import_commit():
     save_index()
     save_dir_tags()
     shutil.rmtree(os.path.join(STAGING_DIR, batch), ignore_errors=True)
+
+    # ---- 剪切语义：导入成功后删掉原文件（桌面/下载夹不再留副本）----
+    # 安全线：①只有明确 move_sources 才动手；②只有"确实入库成功"的暂存文件才对应删原文件；
+    #         ③原文件本来就在资料库里的一律不删。原文件路径取"上传时记录"的（准确），
+    #         没有记录时才退回前端传来的 sources。
+    moved_src, kept_src, report = 0, 0, []
+    if data.get("move_sources"):
+        root_low = os.path.normcase(os.path.abspath(library_root()))
+        cands = []
+        for staged, orig in (rec.get("origin") or {}).items():
+            if staged in ok_staged and orig:
+                cands.append((orig, "上传记录"))
+        for src in (data.get("sources") or []):
+            if isinstance(src, str) and src and not any(c[0] == src for c in cands):
+                cands.append((src, "前端列表"))
+        for src, how in cands:
+            sp = os.path.abspath(src)
+            if not os.path.isfile(sp):
+                report.append({"file": src, "action": "跳过-不存在"})
+                continue
+            low = os.path.normcase(sp)
+            if low == root_low or low.startswith(root_low + os.sep):
+                kept_src += 1
+                report.append({"file": os.path.basename(sp), "action": "保留-在资料库内"})
+                continue
+            try:
+                os.remove(sp)
+                moved_src += 1
+                report.append({"file": os.path.basename(sp), "action": "已删除(" + how + ")"})
+            except OSError as ex:
+                kept_src += 1
+                report.append({"file": os.path.basename(sp), "action": "删除失败:" + str(ex)})
+        log("导入剪切: 删除 %d 个，保留 %d 个" % (moved_src, kept_src))
+
     return jsonify(ok=True, folder=folder, count=len(entries),
-                   total=total, manifest=manifest)
+                   total=total, manifest=manifest,
+                   moved_sources=moved_src, kept_sources=kept_src, move_report=report)
 
 
 @app.route("/api/import/cancel", methods=["POST"])

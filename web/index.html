@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>资料管家 MediaHub · 把散落的素材，收拾成一间整齐的屋子</title>
+<link rel="icon" href="icon.png">
+<style>
+  /* 叙事主线：档案室 —— 细线、编号、批注栏、大留白 */
+  :root{
+    --paper:#f4f5f7; --card:#fff; --ink:#0e1013;
+    --ln:#e2e5e9; --ln2:#cfd5dc;
+    --sub:#5a6470; --dim:#8b939d;
+    --acc:#1b4de4; --accS:#e9eefc;
+    --ease:cubic-bezier(.32,.72,0,1);
+    --sh:0 16px 44px rgba(14,20,32,.09);
+    --sh2:0 34px 90px rgba(14,20,32,.15);
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,"Helvetica Neue",sans-serif;
+    background:var(--paper);color:var(--ink);line-height:1.68;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+  ::selection{background:var(--acc);color:#fff}
+  .w{max-width:1160px;margin:0 auto;padding:0 30px}
+  a{color:inherit;text-decoration:none} img{display:block;max-width:100%}
+  .mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace}
+  .tn{font-variant-numeric:tabular-nums}
+
+  /* ── 细顶栏 ── */
+  .top{position:sticky;top:0;z-index:50;background:rgba(244,245,247,.84);
+    backdrop-filter:blur(18px) saturate(170%);-webkit-backdrop-filter:blur(18px) saturate(170%);
+    border-bottom:1px solid var(--ln)}
+  .top .w{display:flex;align-items:center;justify-content:space-between;gap:18px;height:62px}
+  .bd{display:flex;align-items:center;gap:11px;font-weight:650;font-size:15.5px;letter-spacing:-.01em}
+  .bd img{width:29px;height:29px;border-radius:9px;box-shadow:0 3px 10px rgba(14,20,32,.16)}
+  .top nav{display:flex;gap:24px;align-items:center}
+  .top nav a{font-size:14px;color:var(--sub);transition:.2s var(--ease)}
+  .top nav a:hover{color:var(--ink)}
+  .top .go{padding:9px 20px;border-radius:999px;background:var(--acc);color:#fff;font-weight:600;font-size:14px;
+    box-shadow:0 6px 18px rgba(27,77,228,.26);transition:.25s var(--ease)}
+  .top .go:hover{transform:translateY(-1px)}
+  @media(max-width:760px){.top nav a:not(.go){display:none}}
+
+  /* ═══════ 1. HERO：编辑式错位（非对等分栏） ═══════ */
+  .hero{position:relative;padding:104px 0 92px;overflow:hidden}
+  .hero .amb{position:absolute;inset:0;background:url("design/01-hero.png") center/cover;opacity:.5;
+    filter:blur(6px) saturate(1.03);transform:scale(1.06)}
+  .hero .amb::after{content:"";position:absolute;inset:0;background:
+    linear-gradient(104deg,rgba(244,245,247,1) 0%,rgba(244,245,247,.99) 50%,rgba(244,245,247,.86) 74%,rgba(244,245,247,.94) 100%)}
+  .hero .grid{position:relative;z-index:2;display:grid;grid-template-columns:repeat(12,1fr);gap:26px;align-items:start}
+  .hero .rail{grid-column:1/2;display:flex;flex-direction:column;align-items:center;gap:14px;padding-top:6px}
+  .hero .rail .ln{width:1px;flex:1;min-height:120px;background:linear-gradient(180deg,var(--ln2),transparent)}
+  .hero .rail .vt{writing-mode:vertical-rl;font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--dim)}
+  .hero .lead{grid-column:2/9}
+  .hero .meta{grid-column:9/13;padding-top:14px}
+  @media(max-width:920px){
+    .hero .rail{display:none}
+    .hero .lead{grid-column:1/13}
+    .hero .meta{grid-column:1/13;padding-top:0}
+  }
+  .eb{display:inline-block;padding:6px 14px;border-radius:999px;background:var(--card);border:1px solid var(--ln2);
+    color:var(--acc);font-size:12.5px;font-weight:650;letter-spacing:.03em;box-shadow:0 2px 8px rgba(14,20,32,.05)}
+  .hero h1{margin:22px 0 0;font-size:clamp(38px,6vw,74px);line-height:1.02;letter-spacing:-.045em;font-weight:700}
+  .hero h1 em{font-style:normal;display:block;color:var(--acc)}
+  .hero .m-lead{font-size:15.5px;color:var(--sub);line-height:1.78;max-width:32em}
+  .hero .m-lead b{color:var(--ink);font-weight:650}
+  .hero .m-facts{margin-top:22px;display:grid;gap:12px}
+  .hero .m-facts div{display:flex;gap:12px;align-items:baseline;font-size:14px;color:var(--sub)}
+  .hero .m-facts b{font-size:20px;font-weight:700;color:var(--ink);letter-spacing:-.02em;min-width:3.6em}
+  .acts{margin-top:30px;display:flex;gap:13px;flex-wrap:wrap}
+  .btn{display:inline-flex;align-items:center;gap:9px;padding:13px 25px;border-radius:999px;font-weight:600;font-size:15px;
+    transition:.3s var(--ease);border:1px solid transparent;white-space:nowrap}
+  .btn.p{background:var(--acc);color:#fff;box-shadow:0 10px 26px rgba(27,77,228,.3)}
+  .btn.p:hover{transform:translateY(-2px);box-shadow:0 16px 38px rgba(27,77,228,.42)}
+  .btn.gh{background:var(--card);border-color:var(--ln2);color:var(--ink);box-shadow:0 2px 8px rgba(14,20,32,.05)}
+  .btn.gh:hover{border-color:var(--acc);color:var(--acc)}
+  .btn .ar{font-size:11px;transition:.3s var(--ease)}
+  .btn.p:hover .ar{transform:translate(2px,-2px)}
+  /* 错位窗口：越过 hero 下沿 */
+  .offset{position:relative;z-index:3;margin:-28px auto 0;width:min(100%,1040px);padding:0 30px}
+  .win{background:var(--card);border:1px solid var(--ln2);border-radius:22px;overflow:hidden;box-shadow:var(--sh2)}
+  .bar{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--ln);background:#fafbfc}
+  .bar i{width:11px;height:11px;border-radius:50%;display:block}
+  .bar i.r{background:#ff5f57}.bar i.y{background:#febc2e}.bar i.g{background:#28c840}
+  .bar span{margin-left:8px;font-size:12.5px;color:var(--dim)}
+  .win img{width:100%}
+
+  /* ═══════ 节 ═══════ */
+  section{padding:110px 0}
+  .eyebrow{font-size:12px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--acc);margin-bottom:15px}
+  .h2{font-size:clamp(29px,4.2vw,48px);letter-spacing:-.04em;line-height:1.08;font-weight:700;margin-bottom:15px}
+  .sb{color:var(--sub);font-size:16px;max-width:38em;line-height:1.78}
+
+  /* ═══════ 2. 非均质 BENTO ═══════ */
+  .bento{display:grid;grid-template-columns:repeat(6,1fr);grid-auto-rows:minmax(148px,auto);gap:15px;margin-top:58px}
+  @media(max-width:900px){.bento{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:560px){.bento{grid-template-columns:1fr}}
+  .tl{background:var(--card);border:1px solid var(--ln2);border-radius:18px;padding:26px;position:relative;
+    transition:.36s var(--ease);display:flex;flex-direction:column;justify-content:flex-end;box-shadow:0 3px 14px rgba(14,20,32,.045)}
+  .tl:hover{transform:translateY(-4px);box-shadow:var(--sh);border-color:var(--acc)}
+  .tl .ic{position:absolute;top:22px;left:26px;font-size:21px}
+  .tl h3{font-size:16.5px;font-weight:650;margin-bottom:8px}
+  .tl p{font-size:14.5px;color:var(--sub);line-height:1.68}
+  .tl.big{grid-column:span 4;grid-row:span 2}
+  .tl.tall{grid-column:span 2;grid-row:span 2;justify-content:flex-start;padding-top:78px}
+  .tl.sm{grid-column:span 2}
+  @media(max-width:900px){.tl.big,.tl.tall,.tl.sm{grid-column:span 1;grid-row:auto}}
+  /* big 磁贴放一张真实截图，作为「图像即材料」 */
+  .tl.big .shot{margin:20px 0 0;border-radius:12px;overflow:hidden;border:1px solid var(--ln)}
+  .tl.big .shot img{aspect-ratio:16/9;object-fit:cover;object-position:top}
+
+  /* ═══════ 3. 全幅图文（找相似，强对比段） ═══════ */
+  .bleed{position:relative;min-height:520px;display:flex;align-items:flex-end;overflow:hidden;background:#0d1015}
+  .bleed .bg{position:absolute;inset:0;background:url("screenshots/02-视频分类.png") center/cover;opacity:.5;
+    filter:saturate(.9)}
+  .bleed .ov{position:absolute;inset:0;background:linear-gradient(180deg,rgba(13,16,21,.55),rgba(13,16,21,.93))}
+  .bleed .in{position:relative;z-index:2;padding:70px 0 64px;width:100%}
+  .bleed .eyebrow{color:#8fb0ff}
+  .bleed .h2{color:#fff;max-width:22em}
+  .bleed p{color:#b9c2ce;max-width:40em;font-size:15.5px;line-height:1.78}
+  .bleed .pts{margin-top:26px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:22px}
+  .bleed .pts div{border-top:1px solid rgba(255,255,255,.16);padding-top:16px}
+  .bleed .pts b{display:block;font-size:15.5px;color:#fff;margin-bottom:6px}
+  .bleed .pts span{font-size:14px;color:#9aa5b3;line-height:1.7}
+
+  /* ═══════ 4. 侧栏编辑式（AI 助手） ═══════ */
+  .railrow{display:grid;grid-template-columns:190px 1fr;gap:52px;align-items:start;margin-top:8px}
+  @media(max-width:880px){.railrow{grid-template-columns:1fr;gap:28px}}
+  .railnote{position:sticky;top:96px}
+  .railnote .idx{font-size:12px;letter-spacing:.2em;color:var(--acc);font-weight:700;margin-bottom:14px}
+  .railnote .rule{width:34px;height:2px;background:var(--acc);margin-bottom:18px}
+  .railnote p{font-size:14.5px;color:var(--sub);line-height:1.75}
+  .railnote ul{list-style:none;margin-top:18px;display:grid;gap:10px}
+  .railnote li{font-size:14px;color:var(--sub);padding-left:16px;position:relative}
+  .railnote li::before{content:"";position:absolute;left:0;top:.6em;width:6px;height:6px;border-radius:50%;background:var(--acc)}
+
+  /* ═══════ 5. 横向流程（替代等分列） ═══════ */
+  .flowline{margin-top:58px;position:relative}
+  .flowline::before{content:"";position:absolute;left:0;right:0;top:7px;height:1px;background:var(--ln2)}
+  .flowgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:26px}
+  @media(max-width:860px){.flowgrid{grid-template-columns:repeat(2,1fr);gap:34px}}
+  @media(max-width:520px){.flowgrid{grid-template-columns:1fr}}
+  .fi{position:relative;padding-top:32px}
+  .fi::before{content:"";position:absolute;left:0;top:0;width:15px;height:15px;border-radius:50%;
+    background:var(--paper);border:2px solid var(--acc)}
+  .fi .no{font-size:12px;letter-spacing:.16em;color:var(--dim);margin-bottom:8px}
+  .fi h4{font-size:16.5px;font-weight:650;margin-bottom:7px}
+  .fi p{font-size:14.5px;color:var(--sub);line-height:1.68}
+
+  /* ═══════ 6. 收尾 ═══════ */
+  .end{position:relative;border-radius:24px;overflow:hidden;border:1px solid var(--ln2);box-shadow:var(--sh);background:var(--card)}
+  .end .bg{position:absolute;inset:0;background:url("design/06-import.png") center/cover;opacity:.3}
+  .end .sc{position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,255,255,.88),rgba(255,255,255,.97))}
+  .end .in{position:relative;z-index:2;padding:82px 32px;text-align:center}
+  .end h2{font-size:clamp(27px,3.8vw,44px);letter-spacing:-.038em;margin-bottom:14px}
+  .end p{color:var(--sub);max-width:32em;margin:0 auto 30px;font-size:15.5px;line-height:1.75}
+  .end .bts{display:flex;gap:13px;justify-content:center;flex-wrap:wrap}
+  .end small{display:block;margin-top:22px;color:var(--dim);font-size:13px}
+
+  footer{border-top:1px solid var(--ln);background:var(--card);padding:34px 0;color:var(--dim);font-size:13.5px}
+  footer .w{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center}
+  footer a{color:var(--sub)}footer a:hover{color:var(--acc)}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="w">
+    <a class="bd" href="#"><img src="icon.png" alt="图标">资料管家 MediaHub</a>
+    <nav>
+      <a href="#cap">能力</a><a href="#sim">找相似</a><a href="#ai">AI 助手</a><a href="#how">上手</a>
+      <a class="go" href="https://gitee.com/tang-changxu/media-manager/releases" target="_blank" rel="noopener">下载</a>
+    </nav>
+  </div>
+</div>
+
+<!-- 1. HERO：编辑式错位 -->
+<header class="hero">
+  <div class="amb"></div>
+  <div class="w grid">
+    <div class="rail">
+      <span class="vt">MediaHub</span>
+      <span class="ln"></span>
+    </div>
+    <div class="lead">
+      <span class="eb">macOS Finder 风格 · v1.3.14</span>
+      <h1>把散落的素材，<em>收拾成一间整齐的屋子。</em></h1>
+    </div>
+    <div class="meta">
+      <p class="m-lead">自动扫描所有磁盘，把散在<b>微信、QQ、相机、备份盘</b>里的图片与视频统一归类。拖入导入、来源分层、垃圾雷达、重复清理、实时监听，一个窗口全部管住。</p>
+      <div class="m-facts">
+        <div><b>0.2s</b><span>3.4 万项重启增量同步</span></div>
+        <div><b>3s</b><span>新文件自动入索引</span></div>
+        <div><b>HEVC</b><span>大疆原片自动转码预览</span></div>
+      </div>
+      <div class="acts">
+        <a class="btn p" href="https://gitee.com/tang-changxu/media-manager/releases" target="_blank" rel="noopener">下载安装包 <span class="ar">↗</span></a>
+        <a class="btn gh" href="https://gitee.com/tang-changxu/media-manager" target="_blank" rel="noopener">Gitee 仓库 <span class="ar">↗</span></a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- 错位窗口（越过 hero 边界） -->
+<div class="offset">
+  <div class="win">
+    <div class="bar"><i class="r"></i><i class="y"></i><i class="g"></i><span>资料管家 · 主页</span></div>
+    <img src="screenshots/01-主页.png" alt="资料管家主页">
+  </div>
+</div>
+
+<main>
+
+  <!-- 2. 非均质 Bento -->
+  <section id="cap">
+    <div class="w">
+      <div class="eyebrow">核心能力</div>
+      <h2 class="h2">它不只是个文件夹</h2>
+      <p class="sb">从扫盘归类到清理整理，一个工具走完素材管理全流程。</p>
+      <div class="bento">
+        <div class="tl big">
+          <span class="ic">⚡</span>
+          <h3>秒级启动</h3>
+          <p>索引与「目录指纹」一起落盘，重启只比一下、没变过的目录整棵跳过。3.4 万项重启同步仅 0.2 秒。</p>
+          <div class="shot"><img src="screenshots/02-视频分类.png" alt="视频分类"></div>
+        </div>
+        <div class="tl tall"><span class="ic">🗂️</span><h3>来源分层</h3><p>自动分成「我的素材」（相机 / 手机 / 备份）与「应用数据」（微信 / QQ / 缓存），默认只看干净的素材。</p></div>
+        <div class="tl sm"><span class="ic">🗑️</span><h3>垃圾雷达</h3><p>规则评分逐条给原因，一键清理进回收站。</p></div>
+        <div class="tl sm"><span class="ic">↩️</span><h3>操作撤销</h3><p>移动 / 重命名 / 复制都记进日志，一键退回。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 全幅图文（强对比段） -->
+  <section id="sim" class="bleed" style="padding:0">
+    <div class="bg"></div><div class="ov"></div>
+    <div class="in">
+      <div class="w">
+        <div class="eyebrow">找相似 & 去重</div>
+        <h2 class="h2">同一张图存了好几个尺寸，它认得出来</h2>
+        <p>字节完全不同、普通去重看不见的「同图多版」，用感知哈希一次抓齐。把相似组直接当成浏览列表，左右键对比、就地删掉多余的。</p>
+        <div class="pts">
+          <div><b>aHash + dHash 128 位指纹</b><span>零模型费用、增量、随时可停、下次接着跑</span></div>
+          <div><b>Quick Look 里点「找相似」</b><span>当成列表浏览，←/→ 直接对比</span></div>
+          <div><b>拍摄信息直读 EXIF</b><span>时间 / 设备 / 镜头 / GPS，不用等全库扫描</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 侧栏编辑式（AI 助手） -->
+  <section id="ai">
+    <div class="w">
+      <div class="railrow">
+        <aside class="railnote">
+          <div class="idx mono">02 / ASSISTANT</div>
+          <div class="rule"></div>
+          <p>右侧固定对话栏。说一句话，它真的去执行搜索、定位、移动、回收站删除，并把结果同步展示在主界面。</p>
+          <ul>
+            <li>OpenAI 兼容 / Ollama / 自定义协议</li>
+            <li>一键获取模型列表</li>
+            <li>工具调用参数与结果全程可见</li>
+          </ul>
+        </aside>
+        <div>
+          <h2 class="h2">直接跟它说话，不用点菜单</h2>
+          <p class="sb">「找最大的 10 个视频」「把重复图删掉」—— 说完就做完，不是黑盒。</p>
+          <div class="win" style="margin-top:34px">
+            <div class="bar"><i class="r"></i><i class="y"></i><i class="g"></i><span>AI 助手 · 对话</span></div>
+            <img src="screenshots/03-AI助手对话.png" alt="AI 助手对话">
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. 横向流程 -->
+  <section id="how" style="background:var(--card);border-top:1px solid var(--ln);border-bottom:1px solid var(--ln)">
+    <div class="w">
+      <div class="eyebrow">三分钟上手</div>
+      <h2 class="h2">首次启动选个主盘，剩下交给它</h2>
+      <p class="sb">拖进来、说一句话，剩下的归档、命名、写清单都由它完成。</p>
+      <div class="flowline">
+        <div class="flowgrid">
+          <div class="fi"><div class="no mono">01</div><h4>安装</h4><p>到 Gitee 下载分卷合并安装，自动创建桌面与开始菜单快捷方式。</p></div>
+          <div class="fi"><div class="no mono">02</div><h4>选主盘</h4><p>首次启动选主盘（默认导入）与次盘（主盘满了自动接手）。</p></div>
+          <div class="fi"><div class="no mono">03</div><h4>自动扫描归类</h4><p>自动扫盘归类、来源分层；新文件 3 秒入索引。</p></div>
+          <div class="fi"><div class="no mono">04</div><h4>拖入导入</h4><p>文件拖进主页拖入池，问一句「这批是什么」，自动建目录按月分组。</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. 收尾 -->
+  <section>
+    <div class="w">
+      <div class="end">
+        <div class="bg"></div><div class="sc"></div>
+        <div class="in">
+          <h2>立即下载</h2>
+          <p>Windows 10 / 11（x64） · 内置 ffmpeg 与本地服务 · 安装包约 158MB（分 2 卷）</p>
+          <div class="bts">
+            <a class="btn p" href="https://gitee.com/tang-changxu/media-manager/releases" target="_blank" rel="noopener">安装包 v1.3.14 <span class="ar">↗</span></a>
+            <a class="btn gh" href="https://gitee.com/tang-changxu/media-manager" target="_blank" rel="noopener">Gitee 仓库 <span class="ar">↗</span></a>
+          </div>
+          <small>已装旧版的用户，应用内「检查更新」即可一键升级（带进度条，不会偷偷重启）。</small>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="w">
+    <span>资料管家 MediaHub · 本地图片 / 视频资料管理器</span>
+    <a href="https://gitee.com/tang-changxu/media-manager" target="_blank" rel="noopener">gitee.com/tang-changxu/media-manager</a>
+  </div>
+</footer>
+
+</body>
+</html>

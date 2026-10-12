@@ -1544,12 +1544,36 @@ async function stagingDone() {
     const presets = ["产品图", "素材视频", "截图", "生活照", "学习资料"];
     $("#im-cats").innerHTML = [...new Set([...tags, ...presets])]
       .map((t) => `<option value="${esc(t)}">`).join("");
+    // 「保存到已有文件夹」下拉：资料库根 + 两级子目录（缩进体现层级）
+    try {
+      const tg = await api("/api/import/targets");
+      const sel = $("#im-target");
+      if (sel) {
+        sel.innerHTML = '<option value="">按上面的方式自动新建分类文件夹</option>' +
+          (tg.targets || []).map((t) =>
+            `<option value="${esc(t.path)}">${"　".repeat(t.depth)}${esc(t.name)}</option>`).join("");
+      }
+    } catch (e) {}
   } catch (e) {}
   $("#im-category").focus();
   updateImpPath();
 }
 
+/* 取本地源文件路径（Electron：preload 的 pathForFile；老版本退回 File.path） */
+function srcPathOf(f) {
+  try {
+    if (f && f.path) return f.path;
+    if (window.desktop && window.desktop.pathForFile) {
+      const p = window.desktop.pathForFile(f);
+      if (p) return p;
+    }
+  } catch (e) {}
+  return "";
+}
+
 function impPathPreview() {
+  const tgt = $("#im-target") ? $("#im-target").value : "";
+  if (tgt) return tgt + "\\";                 // 选了已有文件夹 → 就放这儿
   const auto = !$("#im-drive").value;
   const st = state.settings || {};
   // 自动模式：主盘 → 次盘 → 剩余最大盘（与后端 pick_import_drive 一致）
@@ -1591,11 +1615,15 @@ async function doImport() {
       note: $("#im-note").value.trim(),
       drive: $("#im-drive").value,
       by_date: $("#im-bydate").checked,
+      target: $("#im-target") ? $("#im-target").value : "",
+      move_sources: $("#im-move") ? $("#im-move").checked : false,
+      sources: imp.files.map(srcPathOf).filter(Boolean),
     });
     setImpBar(100, "完成");
     const folder = r.folder;
     closeImport();
-    toast(`已把 ${r.count} 个文件整理到 ${folder}`);
+    toast(`已把 ${r.count} 个文件整理到 ${folder}` +
+      (r.moved_sources ? `，并删除了 ${r.moved_sources} 个原文件（剪切）` : ""));
     await refreshOverview();
     buildSidebar();
     navigate({ mode: "folder", path: folder, label: folder });
@@ -2844,6 +2872,8 @@ function bindGlobal() {
     $(s).addEventListener("input", updateImpPath);
     $(s).addEventListener("change", updateImpPath);
   });
+  const imTargetSel = $("#im-target");
+  if (imTargetSel) imTargetSel.addEventListener("change", updateImpPath);
   $("#im-ok").addEventListener("click", doImport);
   $("#im-cancel").addEventListener("click", cancelImport);
   $("#su-ok").addEventListener("click", saveSetup);
